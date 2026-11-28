@@ -330,10 +330,14 @@ def test_downgrade_011_010_y_reupgrade(bd):
     _alembic(url, "downgrade", "009_preferencia_modelo")
     assert _version(motor) == "009_preferencia_modelo"
     assert not _existe(motor, "lista_espera")
+    # La secuencia del id cae con la tabla (OWNED BY). Si quedara huérfana, el
+    # re-upgrade crearía lista_espera_id_seq1 y la vieja seguiría abierta.
+    assert not _existe(motor, "lista_espera_id_seq")
 
     # Ida y vuelta: el re-upgrade deja el mismo estado que el primero.
     _alembic(url, "upgrade", "011_lista_espera_limite")
     assert _version(motor) == "011_lista_espera_limite"
+    assert _secuencias(motor, "lista_espera") == ["lista_espera_id_seq"]
     _assert_esquema_lista_espera(motor)
     _assert_esquema_limite(motor)
 
