@@ -158,6 +158,13 @@ def test_disparadores_validos():
         (Disparador("evento", "diaria", evento="correo_nuevo"), "campos_inconsistentes"),
         (Disparador("evento", hora=9, evento="correo_nuevo"), "campos_inconsistentes"),
         (Disparador("evento", evento="correo_nuevo", dias_semana=(1,)), "campos_inconsistentes"),
+        # Entradas no hasheables (p. ej. listas de JSON): inválidas, sin TypeError.
+        (Disparador("evento", evento=["correo_nuevo"]), "evento_desconocido"),
+        (Disparador("programado", ["diaria"], hora=9), "frecuencia_desconocida"),
+        # "America" es un directorio de tzdata: IsADirectoryError, no excepción.
+        (Disparador("programado", "diaria", hora=9, zona="America"), "zona_invalida"),
+        (Disparador("evento", evento="correo_nuevo", zona="America"), "zona_invalida"),
+        (Disparador("evento", evento="correo_nuevo", zona="Marte/Olimpo"), "zona_invalida"),
         ("diaria 9am", "disparador_no_reconocido"),
     ],
 )
@@ -182,6 +189,11 @@ def test_rutina_no_puede_tocar_permisos_autonomia_ni_credenciales(tipo):
         ({"id": 7}, "id_invalido"),
         ({"tipo_accion": ""}, "tipo_accion_invalido"),
         ({"clase_accion": "magia"}, "clase_accion_desconocida"),
+        ({"clase_accion": ["gasto"]}, "clase_accion_desconocida"),
+        # F1 auto-ejecuta lectura/borrador sin mirar el tope diario: con costo
+        # serían gasto sin tope.
+        ({"clase_accion": "borrador", "cotizacion_creditos": 1}, "clase_sin_gasto_con_costo"),
+        ({"clase_accion": "lectura", "cotizacion_creditos": 500}, "clase_sin_gasto_con_costo"),
         ({"cotizacion_creditos": -1}, "cotizacion_invalida"),
         ({"cotizacion_creditos": 1.5}, "cotizacion_invalida"),
         ({"cotizacion_creditos": True}, "cotizacion_invalida"),
@@ -372,6 +384,14 @@ def test_pausada_y_pausada_por_fallos(flag_on):
 def test_rutina_invalida_se_omite(flag_on):
     d = decidir_disparo(rutina=_rutina(tipo_accion="autonomia"), ahora=SLOT, slot=SLOT)
     assert (d.accion, d.razon) == (ACCION_OMITIR, "rutina_invalida:tipo_no_permitido_en_rutina")
+
+
+def test_borrador_con_costo_no_salta_el_tope_diario(flag_on):
+    # Antes: F1 devolvía `clase_lectura_o_borrador` y la rutina cobraba 500
+    # créditos al día sin aprobación ni tope. Ahora la rutina es inválida.
+    r = _rutina(clase_accion="borrador", cotizacion_creditos=500)
+    d = decidir_disparo(rutina=r, ahora=SLOT, slot=SLOT, consumo_periodo_creditos=10_000)
+    assert (d.accion, d.razon) == (ACCION_OMITIR, "rutina_invalida:clase_sin_gasto_con_costo")
 
 
 # ── Decisión: delegación en F1 ────────────────────────────────────────────

@@ -26,6 +26,9 @@ Reglas propias de F25:
   `rutina:<id>:evento:<evento_id>`). Un horario que no corresponde al
   disparador se rechaza, así no se fabrican claves nuevas para repetir.
 - Una rutina nunca toca permisos, autonomía ni credenciales.
+- Una rutina de clase `lectura` o `borrador` no puede costar créditos: F1 las
+  auto-ejecuta sin mirar cotización ni tope diario, así que una con costo
+  saltaría el tope. Si cuesta, es `gasto`.
 - Tras `MAX_FALLOS_CONSECUTIVOS` fallos seguidos la rutina se pausa sola.
 
 Horario de verano (zona IANA del usuario):
@@ -49,6 +52,7 @@ from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from agent.autonomia.politica import (
+    CLASES_SEGURAS_AUTO,
     ZONA_PERIODO_DEFECTO,
     DecisionPolitica,
     evaluar_politica,
@@ -159,12 +163,19 @@ def _es_entero(valor) -> bool:
     return isinstance(valor, int) and not isinstance(valor, bool)
 
 
+def _es_texto(valor) -> bool:
+    # Los `in` sobre sets/dicts lanzan TypeError con valores no hasheables
+    # (p. ej. una lista leída de JSON). Se filtra antes para seguir fail-closed.
+    return isinstance(valor, str)
+
+
 def _zona(nombre) -> ZoneInfo | None:
     if not isinstance(nombre, str) or not nombre.strip():
         return None
     try:
         return ZoneInfo(nombre)
-    except (ZoneInfoNotFoundError, ValueError):
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        # OSError: "America" es un directorio de tzdata (IsADirectoryError).
         return None
 
 
@@ -177,7 +188,7 @@ def validar_disparador(d: Disparador) -> Validacion:
         return Validacion(False, "disparador_no_reconocido")
 
     if d.tipo == TIPO_EVENTO:
-        if d.evento not in EVENTOS:
+        if not _es_texto(d.evento) or d.evento not in EVENTOS:
             return Validacion(False, "evento_desconocido")
         if (
             d.frecuencia is not None
@@ -187,13 +198,16 @@ def validar_disparador(d: Disparador) -> Validacion:
             or d.dia_mes is not None
         ):
             return Validacion(False, "campos_inconsistentes")
+        # La zona marca el "día" del tope de disparos por evento.
+        if _zona(d.zona) is None:
+            return Validacion(False, "zona_invalida")
         return _OK
 
     if d.tipo != TIPO_PROGRAMADO:
         return Validacion(False, "tipo_desconocido")
     if d.evento is not None:
         return Validacion(False, "campos_inconsistentes")
-    if d.frecuencia not in FRECUENCIAS:
+    if not _es_texto(d.frecuencia) or d.frecuencia not in FRECUENCIAS:
         return Validacion(False, "frecuencia_desconocida")
     if not _es_entero(d.hora) or not 0 <= d.hora <= 23:
         return Validacion(False, "hora_invalida")
@@ -233,10 +247,12 @@ def validar_rutina(r: Rutina) -> Validacion:
         return Validacion(False, "tipo_accion_invalido")
     if r.tipo_accion in TIPOS_PROHIBIDOS_EN_RUTINA:
         return Validacion(False, "tipo_no_permitido_en_rutina")
-    if r.clase_accion not in CLASES_ACCION:
+    if not _es_texto(r.clase_accion) or r.clase_accion not in CLASES_ACCION:
         return Validacion(False, "clase_accion_desconocida")
     if not _es_entero(r.cotizacion_creditos) or r.cotizacion_creditos < 0:
         return Validacion(False, "cotizacion_invalida")
+    if r.clase_accion in CLASES_SEGURAS_AUTO and r.cotizacion_creditos > 0:
+        return Validacion(False, "clase_sin_gasto_con_costo")
     if not _es_entero(r.fallos_consecutivos) or r.fallos_consecutivos < 0:
         return Validacion(False, "fallos_invalidos")
     if not isinstance(r.activa, bool):
