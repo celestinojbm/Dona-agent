@@ -46,10 +46,12 @@ from agent.rls_policy import (
 def _tablas_de_modelos() -> set[str]:
     os.environ.setdefault("ENVIRONMENT", "test")
     os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///./test_dona.db")
-    import agent.memory as memoria
-    import agent.business.models  # noqa: F401
     import agent.automation.models  # noqa: F401
+    import agent.business.models  # noqa: F401
     import agent.dashboard_lockout  # noqa: F401
+    import agent.lista_espera.limites  # noqa: F401
+    import agent.lista_espera.models  # noqa: F401
+    import agent.memory as memoria
     import enhanced.models  # noqa: F401
 
     return set(memoria.Base.metadata.tables.keys())

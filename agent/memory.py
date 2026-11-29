@@ -635,6 +635,9 @@ _MIGRACIONES = [
     "ALTER TABLE plan_tarea ENABLE ROW LEVEL SECURITY",
     "ALTER TABLE notificaciones_plan ENABLE ROW LEVEL SECURITY",
     # ── #334 · lista de espera: RLS backend-only (correos; sólo PostgreSQL).
+    # ENABLE no revoca grants. El REVOKE (tabla y secuencia) lo aplica
+    # sentencias_revocar_arranque() al final de esta función: prod no corre
+    # alembic, así que 010/011 solas no cierran anon/authenticated.
     "ALTER TABLE lista_espera ENABLE ROW LEVEL SECURITY",
     "ALTER TABLE lista_espera_limite ENABLE ROW LEVEL SECURITY",
     # ── Tablas nuevas (respaldo explícito) ──────────────────────────────────
@@ -863,6 +866,17 @@ async def _migrar_columnas():
         todas = todas + MIGRACIONES_AUTOMATION
     except ImportError:
         pass
+
+    # Prod no corre `alembic upgrade head`. Las migraciones 005–011 revocan
+    # anon/authenticated, pero aquí el esquema lo crea create_all y estas
+    # sentencias solo hacían ENABLE RLS: los grants por defecto de Supabase
+    # seguían vigentes (tabla y, en lista_espera, la secuencia del id).
+    # Idempotente y no-op si la tabla o el rol no existen. SQLite no entiende
+    # los DO blocks, así que solo se anexan en PostgreSQL.
+    if _ES_POSTGRES:
+        from agent.rls_policy import sentencias_revocar_arranque
+
+        todas = list(todas) + sentencias_revocar_arranque()
 
     for sql in todas:
         try:
