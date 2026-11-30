@@ -60,6 +60,13 @@ _PATRON_API_KEY = re.compile(
     r")\b"
 )
 
+# Token de /webhook/inbound/<token>: base64url(nonce|telefono).hmac_sha256_hex.
+# Es credencial sin expiración y lleva el teléfono en base64; el middleware
+# de main.py loguea la ruta en INFO en cada request.
+# El lookbehind ancla al inicio del tramo: sin él, un "a-a-a-..." largo
+# reintenta desde cada guion y el coste se vuelve cuadrático.
+_PATRON_TOKEN_INBOUND = re.compile(r"(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{16,}\.[a-f0-9]{64}(?![a-f0-9])")
+
 
 def enmascarar_telefono(texto: str) -> str:
     """Enmascara números de teléfono: 521234567890 → 5212****7890."""
@@ -80,6 +87,7 @@ def redactar_pii(texto: str) -> str:
         return texto
     # Orden importa: primero los tokens (que contienen dígitos largos, podrían
     # ser confundidos con teléfonos), después email, después teléfono.
+    texto = _PATRON_TOKEN_INBOUND.sub("[REDACTED_TOKEN]", texto)
     texto = _PATRON_API_KEY.sub("[REDACTED_KEY]", texto)
     texto = _PATRON_BEARER.sub("Bearer [REDACTED]", texto)
     texto = _PATRON_EMAIL.sub(_enmascarar_email, texto)

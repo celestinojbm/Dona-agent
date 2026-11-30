@@ -87,6 +87,43 @@ class TestRedactarPII:
         assert primero == segundo
 
 
+class TestRedactarTokenInbound:
+    """El middleware loguea `POST /webhook/inbound/<token> 200` en INFO. El
+    token es credencial sin expiración y lleva el teléfono en base64."""
+
+    def _token(self, monkeypatch):
+        monkeypatch.setenv("INBOUND_WEBHOOK_SECRET", "s" * 40)
+        from agent.inbound_tokens import generar_token
+        return generar_token("14076936023")
+
+    def test_token_en_ruta_se_redacta(self, monkeypatch):
+        token = self._token(monkeypatch)
+        out = redactar_pii(f"POST /webhook/inbound/{token} 200 12ms")
+        assert token not in out
+        assert token.split(".")[0] not in out  # base64(nonce|telefono)
+        assert out == "POST /webhook/inbound/[REDACTED_TOKEN] 200 12ms"
+
+    def test_token_redactado_en_json_formatter(self, monkeypatch):
+        token = self._token(monkeypatch)
+        record = logging.LogRecord(
+            "dona.main", logging.INFO, __file__, 1,
+            f"POST /webhook/inbound/{token} 500 3ms", None, None,
+        )
+        parsed = json.loads(JsonFormatter().format(record))
+        assert parsed["msg"] == "POST /webhook/inbound/[REDACTED_TOKEN] 500 3ms"
+
+    def test_idempotente(self, monkeypatch):
+        token = self._token(monkeypatch)
+        una = redactar_pii(f"x {token} y")
+        assert redactar_pii(una) == una
+
+    def test_tramo_largo_sin_token_es_lineal(self):
+        import time
+        inicio = time.monotonic()
+        _ = redactar_pii("ab_" * 30_000)
+        assert time.monotonic() - inicio < 1.0
+
+
 class TestTruncarMensaje:
     def test_corto_no_trunca(self):
         assert truncar_mensaje("hola") == "hola"
