@@ -3,8 +3,10 @@
 """
 En producción (ENVIRONMENT=production):
   - Logs en formato JSON (una línea por entrada) para parseo automático en Render/Datadog.
-  - Redaction de PII (teléfono, email, tokens) en cualquier registro con nivel INFO o superior.
-  - Texto de mensajes truncado a 40 chars en logs.
+  - Redaction de PII (teléfono, email, tokens) en cualquier registro con nivel INFO o superior,
+    incluido el traceback de la excepción (`exception`) y el `stack_info` (`stack`).
+  - NO trunca `msg` automáticamente: `truncar_mensaje()` existe como helper,
+    pero quien loguee texto del usuario debe llamarlo explícitamente.
 
 En desarrollo:
   - Formato legible (texto plano).
@@ -114,10 +116,18 @@ class JsonFormatter(logging.Formatter):
             "msg": mensaje,
         }
         if record.exc_info and record.exc_info[0]:
-            # Stacktrace queda completo (no se redacta dentro del traceback,
-            # pero los frames usualmente no contienen PII; los argumentos sí
-            # podrían — si hace falta, subí el nivel a DEBUG).
-            entry["exception"] = self.formatException(record.exc_info)
+            # El traceback conserva su estructura (frames, líneas, tipo de
+            # excepción), pero el mensaje de la excepción y su cadena
+            # (__cause__/__context__) suelen llevar PII: f"teléfono {tel}
+            # inválido", URLs de httpx con tokens, etc. Se redacta igual que
+            # `msg`. En DEBUG queda intacto.
+            texto_exc = self.formatException(record.exc_info)
+            entry["exception"] = redactar_pii(texto_exc) if debe_redactar else texto_exc
+        if record.stack_info:
+            # `logger.x(..., stack_info=True)`: antes se descartaba en
+            # silencio. Mismo criterio de redaction que el traceback.
+            texto_stack = self.formatStack(record.stack_info)
+            entry["stack"] = redactar_pii(texto_stack) if debe_redactar else texto_stack
 
         # Campos extra estándar usados por el middleware de main.py.
         for key in ("request_id", "telefono", "ruta", "duracion_ms", "status_code"):
