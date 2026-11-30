@@ -329,3 +329,72 @@ class TestPipelineLoggingProduccion:
         assert "14076936023" not in parsed["exception"]
         assert "abc123def456ghi789" not in parsed["exception"]
         assert "ConnectionError" in parsed["exception"]
+
+
+# ── Logs de uvicorn bajo gunicorn ────────────────────────────────────────────
+
+class TestUvicornPasaPorJsonFormatter:
+    """Producción corre `gunicorn -k uvicorn.workers.UvicornWorker`. El worker
+    asigna a "uvicorn.error" la lista de handlers de gunicorn y propagate=False,
+    así que el traceback de "Exception in ASGI application" salía crudo, sin
+    pasar por JsonFormatter ni por la redaction."""
+
+    @pytest.fixture
+    def loggers_uvicorn(self, monkeypatch):
+        root = logging.getLogger()
+        nombres = ("uvicorn", "uvicorn.error")
+        guardado = {
+            n: (logging.getLogger(n).handlers, logging.getLogger(n).propagate)
+            for n in nombres
+        }
+        nivel_root, handlers_root = root.level, list(root.handlers)
+        monkeypatch.delenv("LOG_LEVEL", raising=False)
+        yield
+        for n, (handlers, propagate) in guardado.items():
+            logging.getLogger(n).handlers = handlers
+            logging.getLogger(n).propagate = propagate
+        root.setLevel(nivel_root)
+        root.handlers[:] = handlers_root
+
+    def _simular_uvicorn_worker(self):
+        """Replica UvicornWorker.__init__: comparte la lista de gunicorn."""
+        buffer_gunicorn = io.StringIO()
+        handlers_gunicorn = [logging.StreamHandler(buffer_gunicorn)]
+        uv = logging.getLogger("uvicorn.error")
+        uv.handlers = handlers_gunicorn
+        uv.propagate = False
+        return buffer_gunicorn, handlers_gunicorn
+
+    def test_traceback_de_uvicorn_sale_en_json_redactado(self, monkeypatch, loggers_uvicorn):
+        from agent.logging_config import configurar_logging
+
+        buffer_gunicorn, handlers_gunicorn = self._simular_uvicorn_worker()
+        monkeypatch.setenv("ENVIRONMENT", "production")
+        configurar_logging()
+        buffer_root = io.StringIO()
+        logging.getLogger().handlers[0].setStream(buffer_root)
+
+        try:
+            raise ValueError("fallo con +5215512345678 y foo@bar.com")
+        except ValueError:
+            logging.getLogger("uvicorn.error").exception("Exception in ASGI application")
+
+        assert buffer_gunicorn.getvalue() == ""
+        parsed = json.loads(buffer_root.getvalue().strip())
+        assert parsed["logger"] == "uvicorn.error"
+        assert "+5215512345678" not in parsed["exception"]
+        assert "foo@bar.com" not in parsed["exception"]
+        assert "ValueError" in parsed["exception"]
+        # No vacía in-place la lista que comparte con gunicorn.error.
+        assert len(handlers_gunicorn) == 1
+
+    def test_fuera_de_produccion_no_toca_uvicorn(self, monkeypatch, loggers_uvicorn):
+        from agent.logging_config import configurar_logging
+
+        _, handlers_gunicorn = self._simular_uvicorn_worker()
+        monkeypatch.setenv("ENVIRONMENT", "development")
+        configurar_logging()
+
+        uv = logging.getLogger("uvicorn.error")
+        assert uv.handlers is handlers_gunicorn
+        assert uv.propagate is False

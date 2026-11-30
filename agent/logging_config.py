@@ -183,6 +183,20 @@ def configurar_logging():
 
     root.addHandler(handler)
 
+    if es_produccion:
+        # Los tracebacks de requests no manejados los emite uvicorn por
+        # "uvicorn.error" ("Exception in ASGI application"). Con gunicorn +
+        # UvicornWorker ese logger trae los handlers de gunicorn y
+        # propagate=False (con uvicorn directo, idem en "uvicorn" vía su
+        # dictConfig), así que nunca pasaban por el JsonFormatter: traceback
+        # crudo, con PII, en stderr. Se reencaminan al root.
+        # Lista NUEVA, no .clear(): UvicornWorker asigna la MISMA lista que
+        # gunicorn.error; vaciarla in-place dejaría mudo a gunicorn.
+        for nombre in ("uvicorn", "uvicorn.error"):
+            logger_uv = logging.getLogger(nombre)
+            logger_uv.handlers = []
+            logger_uv.propagate = True
+
     # Silenciar loggers ruidosos en producción.
     if es_produccion:
         for noisy in ("httpx", "httpcore", "uvicorn.access", "sqlalchemy.engine"):
