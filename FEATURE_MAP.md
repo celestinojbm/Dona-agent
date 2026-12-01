@@ -261,6 +261,38 @@ Checks obligatorios en `main` (branch protection): `Suite completa (pytest)`,
 - **Tests:** `tests/test_canales_f35.py`.
 - **Verificar:** `pytest tests/test_canales_f35.py`.
 
+### 31. Conectores MCP y plugins (F26) — sin clasificar → 🔴 (propuesto 🟢)
+- **Archivos:** `agent/conectores/` (`politica.py`: `validar_url`,
+  `validar_conector`, `revisar_texto`, `revisar_herramienta`,
+  `clasificar_riesgo`, `huella_herramienta`, `decidir_conexion`, `decidir_uso`,
+  `decidir_cambio`, `diferencias_definicion`, `cargar_plugin`,
+  `sanear_resultado`, `describir_conexion`). Política pura: no abre
+  conexiones, no guarda credenciales, no persiste y **no está cableada** a
+  `main.py`, `brain.py`, `tools_registry.py` ni `crypto.py`. Única dependencia
+  interna: `agent/sanitize.py`. Flag `DONA_CONECTORES_MCP_ENABLED` (apagado
+  por defecto).
+- **Invariantes:** con el flag apagado no se conecta ni se usa nada. Solo
+  conectores remotos HTTPS (`http`/`sse`), nunca `stdio`; host DNS exacto en
+  el puerto 443, sin IPs, hosts internos, credenciales ni query en la URL. El
+  conector guarda la referencia al secreto, nunca el valor. Conectar siempre
+  pide aprobación humana. Descripciones y esquemas del servidor son datos
+  externos: con inyección, envenenamiento o caracteres invisibles, la
+  herramienta no se ofrece. Riesgo fail-closed (máximo de anotaciones MCP con
+  defaults del spec y nombre); sin anotaciones es destructiva. Nombres
+  `preparar_`/`confirmar_`/`cancelar_` reservados. Uso: `lectura` se permite,
+  `escritura` pide confirmación, `destructiva`/`envio`/`pago` son siempre
+  humanas. La aprobación se liga a la huella sha256 de cada herramienta: si el
+  servidor cambia la definición, queda bloqueada. Reducir (quitar, revocar)
+  es inmediato y nunca se bloquea, ni con el flag apagado. Plugins solo
+  declarativos: claves desconocidas (hooks, scripts) invalidan el manifiesto.
+- **Zona:** propuesta 🟢 verde mientras no esté cableada (sin efecto en
+  runtime); el PR que la cablee (cliente MCP, tabla de habilitaciones, OAuth,
+  `preparar_/confirmar_` por herramienta) será 🔴/🟡: credenciales y efecto
+  externo. La fila de `docs/ops/zonificacion-autonomia.md` (archivo ROJO) la
+  aplica Celestino.
+- **Tests:** `tests/test_conectores_f26.py`.
+- **Verificar:** `pytest tests/test_conectores_f26.py`.
+
 ## Mantener este mapa
 
 - Al añadir un módulo o test nuevo, agrega o actualiza su fila aquí en la misma PR.
