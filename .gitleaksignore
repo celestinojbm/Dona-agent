@@ -9,6 +9,12 @@
 # reemplazada por un valor construido en ejecución en 231844f.
 92d0b22b87490af6e680600764f8858dc4ac24ea:landing/lib/auth-pausa.test.ts:generic-api-key:43
 
+# Login de preview: el commit ff6faf0 metió dos fixtures de test (password
+# "dona-" + 12 hex y un customer id ficticio junto a passwordOwnerCustomerId).
+# 20eff78 ya los arma en ejecución. Estas huellas cubren solo ese commit.
+ff6faf051d41f049a5423bc561e64ab4a21f70fc:landing/lib/auth-preview.test.ts:generic-api-key:43
+ff6faf051d41f049a5423bc561e64ab4a21f70fc:landing/lib/auth-preview.test.ts:generic-api-key:62
+
 # ── Históricos de main (escaneo semanal de Security). Revisados uno a uno:
 # todos son fixtures de test con valores inventados, nunca credenciales.
 # Test del sanitizador de audit: "dona-secret123" como valor de la clave
@@ -22,3 +28,10 @@ e4181aac9db8e1958de2ce88b37db6c5c764e7ac:landing/lib/auth-matcher.test.ts:generi
 # Tests de redacción de logs: claves con patrón obvio (AAAABBBB…) que el redactor debe ocultar.
 a5e338cac8eafe4ea8ad534acd8e4cd3559f4644:tests/test_logging.py:generic-api-key:63
 a5e338cac8eafe4ea8ad534acd8e4cd3559f4644:tests/test_logging.py:generic-api-key:68
+
+# ── Ramas abiertas (el escaneo semanal recorre TODAS las ramas del remoto con
+# la config de main, no la de cada rama).
+# Test del revisor de contenido de entregables F27: cabecera PEM truncada
+# ("-----BEGIN PRIVATE KEY-----\nMIIE...") que el detector debe marcar como
+# clave_privada. No hay material de clave: solo la cabecera y 4 caracteres.
+234c90d716363b6e39541c7fa47e417994db0b19:tests/test_entregables_f27.py:private-key:276
