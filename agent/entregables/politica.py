@@ -90,10 +90,12 @@ RAZON_SIEMPRE_HUMANO = "compartir_siempre_humano"
 RAZON_REDUCE_ALCANCE = "reduce_alcance"
 RAZON_CAMBIO_REQUIERE_APROBACION = "cambio_requiere_aprobacion"
 
-_ID_VALIDO = re.compile(r"^[A-Za-z0-9_-]+$")
+# Se usan con `fullmatch`: con `match` + `$`, un salto de línea final
+# («abc\n») pasaba la validación.
+_ID_VALIDO = re.compile(r"[A-Za-z0-9_-]+")
 # Validación de forma, no de entregabilidad: un correo raro pero bien formado
 # pasa; lo que no tenga `usuario@dominio.tld` se rechaza.
-_CORREO_VALIDO = re.compile(r"^[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}$")
+_CORREO_VALIDO = re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}")
 
 # ── Detección de contenido sensible ───────────────────────────────────────
 # Patrones de alto riesgo y baja ambigüedad. Teléfonos y correos NO cuentan:
@@ -101,6 +103,10 @@ _CORREO_VALIDO = re.compile(r"^[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]
 # sean tarjetas no se detectan aquí (no hay patrón fiable); queda en manos de
 # la revisión humana que exige compartir.
 _CANDIDATO_TARJETA = re.compile(r"(?<![\d-])\d(?:[ -]?\d){12,18}(?![\d-])")
+# Racha de grupos de dígitos separados por espacio o guion. Sirve para hallar
+# una tarjeta pegada a otros números («4111 1111 1111 1111 123» con el CVV, o
+# con el vencimiento), que `_CANDIDATO_TARJETA` toma entera y no pasa Luhn.
+_RACHA_DIGITOS = re.compile(r"\d+(?:[ -]\d+)*")
 _SSN = re.compile(r"(?<![\d-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\d-])")
 _SECRETOS = re.compile(
     r"\bsk-[A-Za-z0-9_-]{20,}"  # Anthropic (sk-ant-…), OpenAI (sk-…)
@@ -186,7 +192,7 @@ def validar_entregable(entregable: Entregable) -> tuple[str, ...]:
         not isinstance(ident, str)
         or not ident
         or len(ident) > LARGO_MAXIMO_ID
-        or not _ID_VALIDO.match(ident)
+        or not _ID_VALIDO.fullmatch(ident)
     ):
         errores.append("id_invalido")
     if not isinstance(entregable.tipo, str) or entregable.tipo not in TIPOS_ENTREGABLE:
@@ -210,7 +216,7 @@ def _normalizar_correo(correo: object) -> str | None:
     if not isinstance(correo, str):
         return None
     normalizado = correo.strip().lower()
-    return normalizado if _CORREO_VALIDO.match(normalizado) else None
+    return normalizado if _CORREO_VALIDO.fullmatch(normalizado) else None
 
 
 def validar_compartido(compartido: Compartido) -> tuple[str, ...]:
@@ -304,11 +310,35 @@ def _pasa_luhn(digitos: str) -> bool:
     return total % 10 == 0
 
 
+def _parece_tarjeta(digitos: str) -> bool:
+    return 13 <= len(digitos) <= 19 and digitos[0] in _PREFIJOS_TARJETA and _pasa_luhn(digitos)
+
+
 def _hay_tarjeta(texto: str) -> bool:
     for candidato in _CANDIDATO_TARJETA.finditer(texto):
-        digitos = re.sub(r"[ -]", "", candidato.group())
-        if 13 <= len(digitos) <= 19 and digitos[0] in _PREFIJOS_TARJETA and _pasa_luhn(digitos):
+        if _parece_tarjeta(re.sub(r"[ -]", "", candidato.group())):
             return True
+    # Tarjeta agrupada (4-4-4-4, 4-6-5…) seguida o precedida de otros números.
+    # Solo ventanas que empiezan en un grupo de 4 y cuyos grupos tienen 3–6
+    # dígitos: así una lista de precios («30 45 120 300») no dispara.
+    for racha in _RACHA_DIGITOS.finditer(texto):
+        grupos = re.split(r"[ -]", racha.group())
+        if len(grupos) < 2:
+            continue
+        for inicio, primero in enumerate(grupos):
+            if len(primero) != 4:
+                continue
+            digitos = ""
+            # Como mucho 5 grupos (≥3 dígitos cada uno, ≤19 en total). Sin
+            # tope, `grupos[inicio:]` copiaba la lista entera: O(n²).
+            for grupo in grupos[inicio : inicio + 6]:
+                if not 3 <= len(grupo) <= 6:
+                    break
+                digitos += grupo
+                if len(digitos) > 19:
+                    break
+                if _parece_tarjeta(digitos):
+                    return True
     return False
 
 
@@ -426,15 +456,21 @@ def reduce_alcance(actual: Compartido, nuevo: Compartido) -> bool:
     los días se cuentan desde la aprobación, así que el mismo número en otro
     momento puede alargar la exposición. Ante la duda, pide aprobación.
     """
-    if validar_compartido(actual) or validar_compartido(nuevo):
+    if validar_compartido(nuevo):
         return False
+    # Revocar siempre reduce, aunque `actual` sea inválido (p. ej. guardado con
+    # límites anteriores): si no, con el flag apagado no se podría revocar.
     if nuevo.visibilidad == VISIBILIDAD_PRIVADO:
-        return True  # revocar siempre reduce
-    if _ALCANCE[nuevo.visibilidad] > _ALCANCE[actual.visibilidad]:
+        return True
+    if validar_compartido(actual):
+        return False
+    # Cambiar de visibilidad sin revocar nunca reduce. `enlace` → `destinatarios`
+    # parece menos alcance, pero da acceso identificado (y una invitación) a
+    # correos que nadie aprobó: sería una vía para mandar el entregable a
+    # terceros sin aprobación humana.
+    if nuevo.visibilidad != actual.visibilidad:
         return False
     a, n = normalizar_compartido(actual), normalizar_compartido(nuevo)
-    # Pasar de `enlace` a `destinatarios` baja el alcance, pero no si a la vez
-    # da permiso de comentar o cambia el vencimiento.
     if a.vencimiento_dias != n.vencimiento_dias:
         return False
     if _ALCANCE_PERMISO[n.permiso] > _ALCANCE_PERMISO[a.permiso]:

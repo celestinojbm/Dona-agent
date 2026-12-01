@@ -100,6 +100,7 @@ def test_tipos_validos(tipo):
         ({"id": "../etc"}, "id_invalido"),
         ({"id": "x" * 65}, "id_invalido"),
         ({"id": 123}, "id_invalido"),
+        ({"id": "abc\n"}, "id_invalido"),  # `$` aceptaba salto final
         ({"titulo": ""}, "titulo_vacio"),
         ({"titulo": "   "}, "titulo_vacio"),
         ({"titulo": None}, "titulo_vacio"),
@@ -273,9 +274,10 @@ def test_vencimiento_defecto_y_maximo():
         ("xox" + "b-" + "1" * 12, "secreto"),
         ("AIza" + "B" * 35, "secreto"),
         ("Authorization: Bearer " + "e" * 32, "secreto"),
-        ("-----BEGIN PRIVATE KEY-----\nMIIE...", "clave_privada"),
-        ("-----BEGIN RSA PRIVATE KEY-----", "clave_privada"),
-        ("-----BEGIN OPENSSH PRIVATE KEY-----", "clave_privada"),
+        # Por concatenación: gitleaks (regla private-key) marca el literal.
+        ("-----BEGIN " + "PRIVATE KEY-----\nMIIE...", "clave_privada"),
+        ("-----BEGIN RSA " + "PRIVATE KEY-----", "clave_privada"),
+        ("-----BEGIN OPENSSH " + "PRIVATE KEY-----", "clave_privada"),
         ("Contraseña: Luna2026!", "contrasena"),
         ("contrasena=abc123", "contrasena"),
         ("password: hunter2", "contrasena"),
@@ -308,6 +310,34 @@ def test_detecta_sensibles(texto, hallazgo):
 )
 def test_no_marca_falsos_positivos(texto):
     assert p.revisar_contenido(texto) == ()
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Tarjeta 4111 1111 1111 1111 123",  # con CVV
+        "4111 1111 1111 1111 1227",  # con vencimiento
+        "4111-1111-1111-1111 12 27",
+        "4111-1111-1111-1111-",
+        "CVV 123 4111 1111 1111 1111",
+        "Amex 3782 822463 10005 4321",
+    ],
+)
+def test_detecta_tarjeta_pegada_a_otros_numeros(texto):
+    assert "tarjeta" in p.revisar_contenido(texto)
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Precios: 30 45 60 120 300 450 600 750 900 1200",
+        "Tel 305 555 0199 305 555 0188",
+        "Pedido 1234 5678 1234 5670 1",  # pasa Luhn pero empieza por 1
+        "4111 1111 1111 1112 123",  # no pasa Luhn
+    ],
+)
+def test_tarjeta_agrupada_sin_falsos_positivos(texto):
+    assert "tarjeta" not in p.revisar_contenido(texto)
 
 
 def test_revisar_no_texto_devuelve_vacio():
@@ -493,8 +523,6 @@ DOS_COMENTAN = Compartido(
         (DOS, UNO),
         (DOS_COMENTAN, DOS),
         (DOS_COMENTAN, UNO),
-        (ENLACE, DOS),
-        (ENLACE, UNO),
         (PRIVADO, PRIVADO),  # pasar a privado nunca expone nada
     ],
 )
@@ -511,7 +539,11 @@ def test_reducciones(actual, nuevo):
         (UNO, DOS),
         (DOS, DOS_COMENTAN),
         (DOS, Compartido(visibilidad="destinatarios", destinatarios=("otra@ejemplo.com",))),
-        (ENLACE, DOS_COMENTAN),  # baja de visibilidad pero da comentar
+        # `enlace` → `destinatarios` da acceso identificado a correos que nadie
+        # aprobó: no es reducción, aunque el permiso sea solo ver.
+        (ENLACE, DOS),
+        (ENLACE, UNO),
+        (ENLACE, DOS_COMENTAN),
         (
             ENLACE,
             Compartido(
@@ -530,8 +562,39 @@ def test_no_reducciones(actual, nuevo):
 
 
 def test_reduccion_con_compartido_invalido_es_falso():
-    assert p.reduce_alcance(Compartido(visibilidad="raro"), PRIVADO) is False
     assert p.reduce_alcance(DOS, Compartido(visibilidad="privado", vencimiento_dias=3)) is False
+    assert p.reduce_alcance(Compartido(visibilidad="raro"), DOS) is False
+
+
+@pytest.mark.parametrize(
+    "actual",
+    [
+        Compartido(visibilidad="raro"),
+        Compartido(visibilidad="enlace", vencimiento_dias=60),  # límite anterior
+        Compartido(
+            visibilidad="destinatarios",
+            destinatarios=tuple(f"u{i}@ejemplo.com" for i in range(25)),
+        ),
+    ],
+)
+@pytest.mark.parametrize("flag", [True, False])
+def test_revocar_compartido_invalido_nunca_se_bloquea(actual, flag):
+    """Un compartido guardado con reglas anteriores debe poder revocarse,
+    también con el flag apagado (interruptor de emergencia)."""
+    assert p.reduce_alcance(actual, PRIVADO) is True
+    decision = p.decidir_cambio(_entregable(), actual, PRIVADO, flag=flag)
+    assert decision.accion == p.ACCION_PERMITIR
+    assert decision.razon == p.RAZON_REDUCE_ALCANCE
+
+
+def test_enlace_a_destinatarios_nuevos_pide_aprobacion():
+    nuevo = Compartido(visibilidad="destinatarios", destinatarios=("tercero@ejemplo.com",))
+    decision = p.decidir_cambio(_entregable(), ENLACE, nuevo, flag=True)
+    assert decision.accion == p.ACCION_PEDIR_APROBACION
+    assert decision.razon == p.RAZON_CAMBIO_REQUIERE_APROBACION
+    assert decision.huella == p.huella_compartido(_entregable(), nuevo)
+    apagado = p.decidir_cambio(_entregable(), ENLACE, nuevo, flag=False)
+    assert apagado.accion == p.ACCION_BLOQUEAR
 
 
 @pytest.mark.parametrize("flag", [True, False])
