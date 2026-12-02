@@ -34,7 +34,14 @@ from datetime import UTC, datetime
 _PATRON_TELEFONO = re.compile(r"(?<!\d)(\+?\d{2,4})\d{3,8}(\d{4})(?!\d)")
 
 # Email RFC simplificado.
-_PATRON_EMAIL = re.compile(r"\b([A-Za-z0-9._%+-]{1,2})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
+# El lookbehind negativo (en vez de `\b`) obliga a que el match empiece al
+# inicio de una racha de caracteres de local-part. Con `\b`, cada frontera de
+# palabra dentro de la racha (p. ej. "a.a.a.a...") arrancaba un intento nuevo
+# que recorría la racha entera con `[...]*` → O(n²): ~14 s con 100 KB (ReDoS).
+# Así cada racha se recorre una sola vez y el costo queda lineal.
+_PATRON_EMAIL = re.compile(
+    r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,2})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b"
+)
 
 # Bearer + token (HTTP Authorization).
 _PATRON_BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-+/=]+")

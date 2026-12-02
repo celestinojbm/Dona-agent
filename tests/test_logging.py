@@ -3,6 +3,7 @@
 import json
 import logging
 import io
+import time
 import pytest
 
 from agent.logging_config import (
@@ -85,6 +86,96 @@ class TestRedactarPII:
         primero = redactar_pii(s)
         segundo = redactar_pii(primero)
         assert primero == segundo
+
+
+class TestRedaccionEmail:
+    """Redacción de emails tras el fix de ReDoS en _PATRON_EMAIL."""
+
+    @pytest.mark.parametrize("entrada,esperado", [
+        ("foo@bar.com", "fo***@bar.com"),
+        ("a@x.io", "a***@x.io"),
+        ("ab@x.io", "ab***@x.io"),
+        ("nombre.apellido+tag@sub.dominio.com.mx", "no***@sub.dominio.com.mx"),
+        ("user_1%x-y@mi-empresa.co", "us***@mi-empresa.co"),
+        ("Escribí a foo@bar.com, gracias", "Escribí a fo***@bar.com, gracias"),
+        ("<foo@bar.com>", "<fo***@bar.com>"),
+        ("(foo@bar.com)", "(fo***@bar.com)"),
+        ("mail=foo@bar.com", "mail=fo***@bar.com"),
+        ("foo@bar.com y baz@qux.org", "fo***@bar.com y ba***@qux.org"),
+        ("foo@bar.com\nbaz@qux.org", "fo***@bar.com\nba***@qux.org"),
+    ])
+    def test_redacta(self, entrada, esperado):
+        assert redactar_pii(entrada) == esperado
+
+    @pytest.mark.parametrize("entrada", [
+        "sin arroba aquí",
+        "foo@bar",          # sin TLD
+        "foo@bar.c",        # TLD de 1 letra
+        "@bar.com",         # sin local-part
+        "foo@.com",         # dominio vacío antes del punto
+    ])
+    def test_no_redacta_no_emails(self, entrada):
+        assert redactar_pii(entrada) == entrada
+
+    def test_local_part_completa_no_sobrevive(self):
+        out = redactar_pii("contacto: juan.perez.lopez@empresa.com")
+        assert "juan.perez.lopez" not in out
+        assert "ju***@empresa.com" in out
+
+    def test_idempotencia(self):
+        primero = redactar_pii("foo@bar.com")
+        assert redactar_pii(primero) == primero
+
+
+class TestRedaccionRendimiento:
+    """Regresión ReDoS: `\\b` + `[...]*` en _PATRON_EMAIL era O(n²) (~14 s con
+    100 KB de "a.a.a..."). Cualquier mensaje entrante se loguea a INFO y pasa
+    por redactar_pii, así que un usuario podía bloquear el worker."""
+
+    LIMITE_S = 0.1
+    TAM = 100_000
+
+    @staticmethod
+    def _medir(texto: str) -> float:
+        # Mínimo de 3 corridas para filtrar ruido del runner; la versión
+        # cuadrática tarda segundos en cada corrida, así que no la oculta.
+        mejor = float("inf")
+        for _ in range(3):
+            t0 = time.perf_counter()
+            redactar_pii(texto)
+            mejor = min(mejor, time.perf_counter() - t0)
+        return mejor
+
+    @pytest.mark.parametrize("nombre,patron", [
+        ("puntos", "a."),
+        ("guiones", "a-"),
+        ("puntos_con_arroba_al_final", ".a"),
+        ("dominio_largo", "a."),
+        ("arrobas_repetidas", "a@a."),
+    ])
+    def test_entrada_patologica_100kb(self, nombre, patron):
+        texto = (patron * (self.TAM // len(patron) + 1))[: self.TAM]
+        if nombre == "puntos_con_arroba_al_final":
+            texto = texto[:-1] + "@"
+        elif nombre == "dominio_largo":
+            texto = "x@" + texto[:-2]
+        assert len(texto) == self.TAM
+        duracion = self._medir(texto)
+        assert duracion < self.LIMITE_S, (
+            f"redactar_pii tardó {duracion * 1000:.0f} ms con 100 KB ({nombre})"
+        )
+
+    def test_entrada_larga_sigue_redactando(self):
+        # Emails reales enterrados en 100 KB de ruido patológico.
+        ruido = "a." * 25_000
+        texto = f"{ruido} foo@bar.com {ruido} baz@qux.org"
+        t0 = time.perf_counter()
+        out = redactar_pii(texto)
+        assert time.perf_counter() - t0 < self.LIMITE_S
+        assert "foo@bar.com" not in out
+        assert "baz@qux.org" not in out
+        assert "fo***@bar.com" in out
+        assert "ba***@qux.org" in out
 
 
 class TestTruncarMensaje:
