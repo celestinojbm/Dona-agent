@@ -261,6 +261,25 @@ Checks obligatorios en `main` (branch protection): `Suite completa (pytest)`,
 - **Tests:** `tests/test_canales_f35.py`.
 - **Verificar:** `pytest tests/test_canales_f35.py`.
 
+### 29. Rutinas programadas y disparadores (F25) — sin clasificar → 🔴 (propuesto 🟢)
+- **Archivos:** `agent/rutinas/` (`politica.py`: `validar_rutina`,
+  `proxima_ejecucion`, `clave_disparo`, `decidir_disparo`, `registrar_resultado`,
+  `describir_disparador`, `proposito_canal`). Política pura: no programa jobs, no
+  persiste, no ejecuta, no envía y **no está cableada** a `agent/scheduler.py`,
+  `main.py` ni `brain.py`. Flag `DONA_RUTINAS_ENABLED` (apagado por defecto).
+- **Invariantes:** la autonomía la decide F1 (`evaluar_politica`), nunca F25: con
+  F1 apagado toda rutina pide aprobación; envíos y destructivas, siempre. Una
+  rutina no puede tocar permisos, autonomía ni credenciales. Granularidad mínima
+  diaria; eventos solo de lista cerrada y con tope por día. Validación
+  fail-closed (un campo que sobra invalida la rutina). Sin recuperación en lote
+  (> 30 min de retraso → se omite). Idempotencia por clave de disparo y rechazo
+  de horarios que no corresponden al disparador. 3 fallos seguidos → pausa.
+- **Zona:** propuesta 🟢 verde mientras no esté cableada (sin efecto en runtime);
+  el PR que la cablee al scheduler será 🟡. La fila de
+  `docs/ops/zonificacion-autonomia.md` (archivo ROJO) la aplica Celestino.
+- **Tests:** `tests/test_rutinas_f25.py`.
+- **Verificar:** `pytest tests/test_rutinas_f25.py`.
+
 ## Mantener este mapa
 
 - Al añadir un módulo o test nuevo, agrega o actualiza su fila aquí en la misma PR.
