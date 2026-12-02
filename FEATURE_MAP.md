@@ -274,8 +274,10 @@ Checks obligatorios en `main` (branch protection): `Suite completa (pytest)`,
 - **Invariantes:** con el flag apagado no se conecta ni se usa nada. Solo
   conectores remotos HTTPS (`http`/`sse`), nunca `stdio`; host DNS exacto en
   el puerto 443, sin IPs, hosts internos, credenciales ni query en la URL. El
-  conector guarda la referencia al secreto, nunca el valor. Conectar siempre
-  pide aprobación humana. Descripciones y esquemas del servidor son datos
+  conector guarda la referencia al secreto (siempre `MCP_*`, nunca un secreto
+  de la plataforma), nunca el valor. Conectar siempre pide aprobación humana.
+  La aprobación se liga a la huella del conector (id, URL, transporte,
+  autenticación, secreto): si cambia, lo aprobado se bloquea. Descripciones y esquemas del servidor son datos
   externos: con inyección, envenenamiento o caracteres invisibles, la
   herramienta no se ofrece. Riesgo fail-closed (máximo de anotaciones MCP con
   defaults del spec y nombre); sin anotaciones es destructiva. Nombres

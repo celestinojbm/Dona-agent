@@ -17,10 +17,14 @@ Reglas de F26:
   queda prohibido: ejecutaría un proceso en el servidor de Dona.
 - La URL es el único punto de confianza: host DNS exacto, puerto 443, sin
   IPs, sin hosts internos, sin usuario/contraseña en la URL y sin query
-  (las credenciales nunca viajan en la URL).
+  (las credenciales nunca viajan en la URL). `validar_url` no resuelve DNS:
+  un host público puede apuntar a una IP interna (DNS rebinding, `*.nip.io`).
+  El cliente MCP que se cablee debe validar la IP resuelta en cada conexión.
 - Las credenciales no viven en la configuración: el conector guarda una
-  referencia (`referencia_secreto`, nombre tipo variable de entorno), nunca
-  el valor.
+  referencia (`referencia_secreto`), nunca el valor. La referencia debe
+  empezar por `MCP_`: un conector o un plugin no puede nombrar secretos de
+  la plataforma (`ANTHROPIC_API_KEY`, `STRIPE_SECRET_KEY`, `ADMIN_TOKEN`…) y
+  hacer que Dona se los mande a un host de terceros.
 - Conectar un conector concede permisos y credenciales: **siempre** pide
   aprobación humana (F1, `TIPOS_SIEMPRE_HUMANOS`), sea cual sea el nivel
   L1–L4. Esta política no consulta niveles de autonomía.
@@ -39,6 +43,9 @@ Reglas de F26:
 - La aprobación se liga a la huella (sha256) de cada herramienta. Si el
   servidor cambia la definición después de aprobada (rug pull), la
   herramienta queda bloqueada hasta aprobarla otra vez.
+- La aprobación también se liga a la huella del conector (id, URL,
+  transporte, autenticación y referencia al secreto). Si cambia la URL o el
+  secreto con el mismo id, lo aprobado no vale: hay que aprobar de nuevo.
 - Uso: `lectura` se permite; `escritura` pide confirmación; `destructiva`,
   `envio` y `pago` son siempre humanas.
 - Ampliar lo aprobado (herramientas nuevas o con definición distinta) pide
@@ -140,6 +147,7 @@ RAZON_NO_HABILITADO = "no_habilitado"
 RAZON_HERRAMIENTA_INVALIDA = "herramienta_invalida"
 RAZON_HERRAMIENTA_NO_APROBADA = "herramienta_no_aprobada"
 RAZON_DEFINICION_CAMBIADA = "definicion_cambiada"
+RAZON_CONECTOR_CAMBIADO = "conector_cambiado"
 RAZON_LECTURA = "lectura"
 RAZON_ESCRITURA_REQUIERE_CONFIRMACION = "escritura_requiere_confirmacion"
 RAZON_SIEMPRE_HUMANO = "siempre_humano"
@@ -153,7 +161,9 @@ _ID_VALIDO = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*")
 # Ids de agente: los de la app pueden ser UUID (con guiones).
 _ID_AGENTE_VALIDO = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _NOMBRE_HERRAMIENTA_VALIDO = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
-_REFERENCIA_SECRETO_VALIDA = re.compile(r"[A-Z][A-Z0-9_]{2,63}")
+# Espacio de nombres propio: nunca un secreto de la plataforma.
+_REFERENCIA_SECRETO_VALIDA = re.compile(r"MCP_[A-Z0-9]+(?:_[A-Z0-9]+)*")
+LARGO_MAXIMO_REFERENCIA_SECRETO = 64
 _ETIQUETA_DNS = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _VERSION_VALIDA = re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}")
 # Sufijos y nombres que apuntan a redes internas o a la propia máquina.
@@ -284,8 +294,9 @@ def conectores_habilitados() -> bool:
 class Conector:
     """Un servidor MCP remoto.
 
-    `referencia_secreto` es el NOMBRE del secreto (p. ej. `NOTION_TOKEN`),
-    nunca su valor. Solo se usa con `autenticacion="token"`.
+    `referencia_secreto` es el NOMBRE del secreto (p. ej. `MCP_NOTION_TOKEN`),
+    nunca su valor. Solo se usa con `autenticacion="token"` y siempre empieza
+    por `MCP_`.
     """
 
     id: str
@@ -342,13 +353,16 @@ class Plugin:
 class Habilitacion:
     """Lo que un humano aprobó: qué herramientas de un conector usa un agente.
 
-    `herramientas` son pares (nombre, huella aprobada).
+    `herramientas` son pares (nombre, huella aprobada). `huella_conector` es
+    `huella_conector(conector)` en el momento de aprobar: sin ella, o si el
+    conector cambió de URL o de secreto, `decidir_uso` bloquea.
     """
 
     conector_id: str
     agente_id: str
     herramientas: tuple[tuple[str, str], ...] = ()
     revocada: bool = False
+    huella_conector: str | None = None
 
 
 @dataclass(frozen=True)
@@ -379,6 +393,21 @@ class DecisionCambio:
 
 
 # ── Validación del conector ───────────────────────────────────────────────
+
+
+def huella_conector(conector: Conector) -> str:
+    """sha256 de lo que define a quién se conecta y con qué credencial.
+
+    El nombre visible no entra: renombrar no cambia el destino.
+    """
+    datos = {
+        "id": conector.id,
+        "url": conector.url,
+        "transporte": conector.transporte,
+        "autenticacion": conector.autenticacion,
+        "referencia_secreto": conector.referencia_secreto,
+    }
+    return hashlib.sha256(_canonico(datos).encode("utf-8")).hexdigest()
 
 
 def _id_valido(valor: object) -> bool:
@@ -463,7 +492,14 @@ def validar_conector(conector: Conector) -> tuple[str, ...]:
     nombre = conector.nombre
     if not isinstance(nombre, str) or not nombre.strip():
         errores.append("nombre_vacio")
-    elif len(nombre.strip()) > LARGO_MAXIMO_NOMBRE_CONECTOR or "\n" in nombre or "\r" in nombre:
+    elif (
+        len(nombre.strip()) > LARGO_MAXIMO_NOMBRE_CONECTOR
+        or "\n" in nombre
+        or "\r" in nombre
+        # Se muestra al humano que aprueba: sin bidi/zero-width que reordenen
+        # o escondan el host en el preview, ni inyección.
+        or revisar_texto(nombre)
+    ):
         errores.append("nombre_invalido")
     errores.extend(validar_url(conector.url))
     if not isinstance(conector.transporte, str) or conector.transporte not in TRANSPORTES:
@@ -473,7 +509,11 @@ def validar_conector(conector: Conector) -> tuple[str, ...]:
     if not isinstance(auth, str) or auth not in AUTENTICACIONES:
         errores.append("autenticacion_invalida")
     elif auth == AUTENTICACION_TOKEN:
-        if not isinstance(ref, str) or not _REFERENCIA_SECRETO_VALIDA.fullmatch(ref):
+        if (
+            not isinstance(ref, str)
+            or len(ref) > LARGO_MAXIMO_REFERENCIA_SECRETO
+            or not _REFERENCIA_SECRETO_VALIDA.fullmatch(ref)
+        ):
             errores.append("referencia_secreto_invalida")
     elif ref is not None:
         errores.append("referencia_secreto_sobra")
@@ -499,6 +539,9 @@ def _textos(valor: object) -> Iterable[str]:
 def revisar_texto(texto: str) -> tuple[str, ...]:
     """Hallazgos de inyección/envenenamiento en un texto declarado por el servidor."""
     hallazgos: list[str] = []
+    # Los patrones se aplican sobre NFKC: «ｉｇｎｏｒｅ» (ancho completo) y
+    # similares se pliegan a ASCII y no esquivan la revisión.
+    normal = unicodedata.normalize("NFKC", texto)
     # CRLF de servidores Windows no esconde nada; un `\r` suelto sí.
     sin_crlf = texto.replace("\r\n", "\n")
     if any(
@@ -506,11 +549,11 @@ def revisar_texto(texto: str) -> tuple[str, ...]:
         for c in sin_crlf
     ):
         hallazgos.append(HALLAZGO_INVISIBLE)
-    if _PATRONES_INYECCION.search(_FRASE_ENVIO.sub(" ", texto)) or _INYECCION_EXTRA.search(texto):
+    if _PATRONES_INYECCION.search(_FRASE_ENVIO.sub(" ", normal)) or _INYECCION_EXTRA.search(normal):
         hallazgos.append(HALLAZGO_INYECCION)
-    if _RE_DELIMITADOR_FUGA.search(texto):
+    if _RE_DELIMITADOR_FUGA.search(normal):
         hallazgos.append(HALLAZGO_DELIMITADOR)
-    if _ENVENENAMIENTO.search(texto):
+    if _ENVENENAMIENTO.search(normal):
         hallazgos.append(HALLAZGO_ENVENENAMIENTO)
     return tuple(hallazgos)
 
@@ -746,6 +789,9 @@ def decidir_uso(
     aprobadas = _aprobadas(habilitacion)
     if aprobadas is None:
         return DecisionUso(ACCION_BLOQUEAR, RAZON_HABILITACION_INVALIDA)
+    # Mismo id con otra URL, transporte o secreto: lo aprobado era otro destino.
+    if habilitacion.huella_conector != huella_conector(conector):
+        return DecisionUso(ACCION_BLOQUEAR, RAZON_CONECTOR_CAMBIADO)
     revision = revisar_herramienta(conector.id, herramienta, riesgo_minimo)
     if not revision.ofrecible:
         return DecisionUso(
@@ -789,9 +835,10 @@ def decidir_cambio(anterior: Habilitacion, nueva: Habilitacion) -> DecisionCambi
     despues = _aprobadas(nueva)
     if despues is None:
         return DecisionCambio(ACCION_BLOQUEAR, RAZON_HABILITACION_INVALIDA)
-    # Lo anterior mal formado o revocado se trata como vacío: todo lo nuevo
-    # es ampliación.
-    antes = {} if anterior.revocada is not False else (_aprobadas(anterior) or {})
+    # Lo anterior mal formado, revocado o de otro conector (otra URL o
+    # secreto con el mismo id) se trata como vacío: todo lo nuevo es ampliación.
+    otro_conector = anterior.huella_conector != nueva.huella_conector
+    antes = {} if anterior.revocada is not False or otro_conector else (_aprobadas(anterior) or {})
     nuevas = tuple(sorted(set(despues) - set(antes)))
     quitadas = tuple(sorted(set(antes) - set(despues)))
     cambiadas = tuple(sorted(n for n in set(antes) & set(despues) if antes[n] != despues[n]))
@@ -870,6 +917,8 @@ def cargar_plugin(manifiesto: object) -> tuple[Plugin | None, tuple[str, ...]]:
         or not nombre.strip()
         or len(nombre.strip()) > LARGO_MAXIMO_NOMBRE_CONECTOR
         or "\n" in nombre
+        or "\r" in nombre
+        or revisar_texto(nombre)
     ):
         errores.append("nombre_invalido")
     version = manifiesto["version"]
