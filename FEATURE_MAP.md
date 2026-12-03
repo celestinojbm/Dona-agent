@@ -280,6 +280,32 @@ Checks obligatorios en `main` (branch protection): `Suite completa (pytest)`,
 - **Tests:** `tests/test_rutinas_f25.py`.
 - **Verificar:** `pytest tests/test_rutinas_f25.py`.
 
+### 30. Computadora propia por agente, vista en vivo y replay (F24) — sin clasificar → 🔴 (propuesto 🟢)
+- **Archivos:** `agent/computadora/` (`politica.py`: `validar_config`,
+  `validar_dominio`, `host_de_url`, `decidir_inicio`, `decidir_paso`,
+  `clave_paso`, `puede_ver_en_vivo`, `evento_replay`, `replay_vencido`,
+  `describir_nivel`). Política pura basada en
+  `docs/ops/computer-use-operating-policy.md`: no levanta máquinas, no navega,
+  no persiste, no graba y **no está cableada** a `agent/web_agent/`, `main.py`
+  ni `brain.py`. Flag `DONA_COMPUTADORA_ENABLED` (apagado por defecto).
+- **Invariantes:** una sesión por agente y un paso de otro agente se bloquea.
+  Niveles `observar` < `preparar` < `actuar`; el nivel máximo lo fija una
+  persona (por defecto `observar`). Pasos de lista cerrada; pagar, comprar,
+  borrar, iniciar sesión, aceptar términos y cambiar permisos, credenciales,
+  billing o seguridad, siempre bloqueados. `actuar` siempre pide aprobación,
+  aunque F1 esté en L4. Todo paso lleva su URL: solo `https`, sin credenciales,
+  IP ni hosts internos; host fuera de la lista exacta del agente → aprobación.
+  Paso con `origen="pagina"` → bloqueado (inyección). Topes de minutos,
+  páginas y pasos. Abrir la sesión es `gasto` y va por F1; los pasos son
+  `lectura`/`borrador` a costo 0. Vista en vivo solo para el dueño. Replay con
+  host (no URL) y texto pasado por `redactar_pii`; vence a 30 días (máx. 90) y
+  ante la duda se borra.
+- **Zona:** propuesta 🟢 verde mientras no esté cableada (sin efecto en runtime);
+  el PR que la cablee al agente web será 🟡 o 🔴. La fila de
+  `docs/ops/zonificacion-autonomia.md` (archivo ROJO) la aplica Celestino.
+- **Tests:** `tests/test_computadora_f24.py`.
+- **Verificar:** `pytest tests/test_computadora_f24.py`.
+
 ## Mantener este mapa
 
 - Al añadir un módulo o test nuevo, agrega o actualiza su fila aquí en la misma PR.
