@@ -103,6 +103,14 @@ class TestRedaccionEmail:
         ("mail=foo@bar.com", "mail=fo***@bar.com"),
         ("foo@bar.com y baz@qux.org", "fo***@bar.com y ba***@qux.org"),
         ("foo@bar.com\nbaz@qux.org", "fo***@bar.com\nba***@qux.org"),
+        # Encadenados: el segundo empieza a mitad de racha (tras el TLD).
+        ("foo@bar.com-baz@qux.org", "fo***@bar.com-b***@qux.org"),
+        ("foo@bar.com+baz@qux.org", "fo***@bar.com+b***@qux.org"),
+        ("x@a.bc.y@sub.dom.io", "x***@a.bc.y***@sub.dom.io"),
+        ("a@b.cc-d@e.ff-g@h.ii", "a***@b.cc-d***@e.ff-g***@h.ii"),
+        # Un local-part solo de puntuación no arranca match ni se come el
+        # local-part del email real que le sigue.
+        ("+@X.foo@bar.com", "+@X.***@bar.com"),
     ])
     def test_redacta(self, entrada, esperado):
         assert redactar_pii(entrada) == esperado
@@ -152,6 +160,8 @@ class TestRedaccionRendimiento:
         ("puntos_con_arroba_al_final", ".a"),
         ("dominio_largo", "a."),
         ("arrobas_repetidas", "a@a."),
+        ("emails_encadenados", "ab@cd.ef-"),
+        ("puntuacion_y_arroba", "-.+@"),
     ])
     def test_entrada_patologica_100kb(self, nombre, patron):
         texto = (patron * (self.TAM // len(patron) + 1))[: self.TAM]

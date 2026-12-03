@@ -39,9 +39,15 @@ _PATRON_TELEFONO = re.compile(r"(?<!\d)(\+?\d{2,4})\d{3,8}(\d{4})(?!\d)")
 # palabra dentro de la racha (p. ej. "a.a.a.a...") arrancaba un intento nuevo
 # que recorría la racha entera con `[...]*` → O(n²): ~14 s con 100 KB (ReDoS).
 # Así cada racha se recorre una sola vez y el costo queda lineal.
-_PATRON_EMAIL = re.compile(
-    r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,2})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b"
-)
+# El lookahead exige al menos un carácter de palabra en el local-part: sin él,
+# "+@X.foo@bar.com" daba un match falso ("+@X.foo") que se comía el local-part
+# del email real. Con `\b` ese arranque no existía. Solo mira la racha actual.
+_CUERPO_EMAIL = r"(?=[A-Za-z0-9._%+-]*[A-Za-z0-9_])([A-Za-z0-9._%+-]{1,2})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b"
+_PATRON_EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])" + _CUERPO_EMAIL)
+# Sin lookbehind, solo para `.match(texto, fin_anterior)`: un email pegado al
+# anterior ("foo@bar.com-baz@qux.org") empieza a mitad de racha y el lookbehind
+# lo bloquearía. Ver `_redactar_emails`.
+_PATRON_EMAIL_ENCADENADO = re.compile(_CUERPO_EMAIL)
 
 # Bearer + token (HTTP Authorization).
 _PATRON_BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-+/=]+")
@@ -76,6 +82,27 @@ def _enmascarar_email(match: re.Match) -> str:
     return f"{cabeza}***@{dominio}"
 
 
+def _redactar_emails(texto: str) -> str:
+    """Enmascara emails en tiempo lineal sin perder los encadenados.
+
+    Tras cada match se intenta un match anclado justo en su final: cubre el
+    email pegado al anterior, que `_PATRON_EMAIL` no puede ver por el
+    lookbehind. Cada carácter se recorre una cantidad acotada de veces.
+    """
+    if "@" not in texto:
+        return texto
+    partes: list[str] = []
+    pos = 0
+    m = _PATRON_EMAIL.search(texto)
+    while m:
+        partes.append(texto[pos:m.start()])
+        partes.append(_enmascarar_email(m))
+        pos = m.end()
+        m = _PATRON_EMAIL_ENCADENADO.match(texto, pos) or _PATRON_EMAIL.search(texto, pos)
+    partes.append(texto[pos:])
+    return "".join(partes)
+
+
 def redactar_pii(texto: str) -> str:
     """
     Aplica todos los patrones de redaction sobre `texto` y retorna el resultado.
@@ -87,7 +114,7 @@ def redactar_pii(texto: str) -> str:
     # ser confundidos con teléfonos), después email, después teléfono.
     texto = _PATRON_API_KEY.sub("[REDACTED_KEY]", texto)
     texto = _PATRON_BEARER.sub("Bearer [REDACTED]", texto)
-    texto = _PATRON_EMAIL.sub(_enmascarar_email, texto)
+    texto = _redactar_emails(texto)
     texto = enmascarar_telefono(texto)
     return texto
 
