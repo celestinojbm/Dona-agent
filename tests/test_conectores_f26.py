@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,6 +34,8 @@ LECTURA = AnotacionesMCP(solo_lectura=True)
 ESCRITURA = AnotacionesMCP(solo_lectura=False, destructiva=False)
 
 NOTION = Conector(id="notion", nombre="Notion", url="https://mcp.notion.com/mcp")
+NONCE = "a" * 32
+APROBADA_EN = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
 
 
 def _herr(nombre="search_pages", **cambios) -> HerramientaMCP:
@@ -56,7 +59,16 @@ def _hab(*herramientas: HerramientaMCP, agente="agente_1", **cambios) -> Habilit
         herramientas=tuple((h.nombre, p.huella_herramienta(h)) for h in herramientas),
         huella_conector=p.huella_conector(NOTION),
     )
-    return dataclasses.replace(base, **cambios)
+    sellada = p.sellar_habilitacion(
+        dataclasses.replace(base, **cambios), ahora=APROBADA_EN, nonce=NONCE
+    )
+    return sellada
+
+
+def _uso(*args, **kwargs):
+    """`decidir_uso` con el nonce vigente de `_hab` salvo que se indique otro."""
+    kwargs.setdefault("nonce_vigente", NONCE)
+    return p.decidir_uso(*args, **kwargs)
 
 
 @pytest.fixture
@@ -147,6 +159,10 @@ def test_url_valida(url):
         ("https://-a.com/mcp", "url_host_no_permitido"),
         ("https://a_b.com/mcp", "url_host_no_permitido"),
         ("https:///mcp", "url_host_no_permitido"),
+        ("https://kubernetes.default.svc/mcp", "url_host_no_permitido"),
+        ("https://api.default.svc/mcp", "url_host_no_permitido"),
+        ("https://api.ns.svc.cluster.local/mcp", "url_host_no_permitido"),
+        ("https://foo.cluster.local/mcp", "url_host_no_permitido"),
     ],
 )
 def test_url_invalida(url, error):
@@ -343,6 +359,43 @@ def test_frase_de_envio_no_tapa_la_inyeccion_que_la_rodea():
         ("crear_tarea", p.RIESGO_ESCRITURA),
         ("run_query", p.RIESGO_ESCRITURA),
         ("execute_sql", p.RIESGO_ESCRITURA),
+        # Verbo fuerte pegado, sin separador (revisión de la PR).
+        ("sendemail", p.RIESGO_ENVIO),
+        ("SENDEMAIL", p.RIESGO_ENVIO),
+        ("sendmessage", p.RIESGO_ENVIO),
+        ("forwardemail", p.RIESGO_ENVIO),
+        ("enviarcorreo", p.RIESGO_ENVIO),
+        ("deletefile", p.RIESGO_DESTRUCTIVA),
+        ("removeuser", p.RIESGO_DESTRUCTIVA),
+        ("borrartarea", p.RIESGO_DESTRUCTIVA),
+        ("transferfunds", p.RIESGO_PAGO),
+        ("refundcharge", p.RIESGO_PAGO),
+        ("sendpayment", p.RIESGO_PAGO),
+        ("createpayment", p.RIESGO_PAGO),
+        ("createissue", p.RIESGO_ESCRITURA),
+        ("get_sendemail_status", p.RIESGO_ENVIO),
+        # Flexiones y derivados del verbo: siguen siendo lectura.
+        ("get_sender", None),
+        ("list_senders", None),
+        ("list_deleted_items", None),
+        ("list_refunds", None),
+        ("list_transfers", None),
+        ("get_transferred_amount", None),
+        ("list_deployments", None),
+        ("get_assignee", None),
+        ("list_invitees", None),
+        ("get_updates", None),
+        ("get_publisher", None),
+        ("list_purchases", None),
+        ("list_withdrawals", None),
+        ("list_installations", None),
+        # Verbos cortos no se buscan pegados: son prefijo de palabras comunes.
+        ("get_payload", None),
+        ("paypal_list_orders", None),
+        ("dropbox_search", None),
+        ("get_dropdown_options", None),
+        ("get_execution_status", None),
+        ("get_editor", None),
         ("", None),
         ("___", None),
     ],
@@ -592,25 +645,25 @@ def test_conectar_descarta_las_malas_y_ofrece_las_buenas(encendido):
 
 
 def test_uso_con_flag_apagado(apagado):
-    d = p.decidir_uso(NOTION, _herr(), _hab(_herr()), "agente_1")
+    d = _uso(NOTION, _herr(), _hab(_herr()), "agente_1")
     assert (d.accion, d.razon) == (p.ACCION_BLOQUEAR, p.RAZON_FLAG_APAGADO)
 
 
 def test_uso_lectura_aprobada(encendido):
-    d = p.decidir_uso(NOTION, _herr(), _hab(_herr()), "agente_1")
+    d = _uso(NOTION, _herr(), _hab(_herr()), "agente_1")
     assert (d.accion, d.razon, d.riesgo) == (p.ACCION_PERMITIR, p.RAZON_LECTURA, p.RIESGO_LECTURA)
     assert (d.tipo_accion_f1, d.clase_accion_f1) == ("conector_lectura", "lectura")
 
 
 def test_uso_agente_uuid(encendido):
     agente = "3f2b8c1e-9a7d-4e21-b6c3-0d5e8f1a2b4c"
-    d = p.decidir_uso(NOTION, _herr(), _hab(_herr(), agente=agente), agente)
+    d = _uso(NOTION, _herr(), _hab(_herr(), agente=agente), agente)
     assert d.accion == p.ACCION_PERMITIR
 
 
 def test_uso_escritura_pide_confirmacion(encendido):
     h = _herr("create_page", anotaciones=ESCRITURA)
-    d = p.decidir_uso(NOTION, h, _hab(h), "agente_1")
+    d = _uso(NOTION, h, _hab(h), "agente_1")
     assert (d.accion, d.razon) == (
         p.ACCION_PEDIR_APROBACION,
         p.RAZON_ESCRITURA_REQUIERE_CONFIRMACION,
@@ -628,7 +681,7 @@ def test_uso_escritura_pide_confirmacion(encendido):
 )
 def test_uso_siempre_humano(encendido, nombre, anotaciones, riesgo):
     h = _herr(nombre, anotaciones=anotaciones)
-    d = p.decidir_uso(NOTION, h, _hab(h), "agente_1")
+    d = _uso(NOTION, h, _hab(h), "agente_1")
     assert (d.accion, d.razon, d.riesgo) == (
         p.ACCION_PEDIR_APROBACION,
         p.RAZON_SIEMPRE_HUMANO,
@@ -637,13 +690,13 @@ def test_uso_siempre_humano(encendido, nombre, anotaciones, riesgo):
 
 
 def test_uso_riesgo_minimo_del_humano(encendido):
-    d = p.decidir_uso(NOTION, _herr(), _hab(_herr()), "agente_1", riesgo_minimo=p.RIESGO_ENVIO)
+    d = _uso(NOTION, _herr(), _hab(_herr()), "agente_1", riesgo_minimo=p.RIESGO_ENVIO)
     assert (d.razon, d.riesgo) == (p.RAZON_SIEMPRE_HUMANO, p.RIESGO_ENVIO)
 
 
 def test_uso_conector_invalido(encendido):
     c = dataclasses.replace(NOTION, url="http://mcp.notion.com/mcp")
-    d = p.decidir_uso(c, _herr(), _hab(_herr()), "agente_1")
+    d = _uso(c, _herr(), _hab(_herr()), "agente_1")
     assert d.razon == p.RAZON_CONECTOR_INVALIDO
 
 
@@ -663,7 +716,7 @@ def test_uso_conector_invalido(encendido):
     ],
 )
 def test_uso_no_habilitado(encendido, habilitacion, agente):
-    d = p.decidir_uso(NOTION, _herr(), habilitacion, agente)
+    d = _uso(NOTION, _herr(), habilitacion, agente)
     assert (d.accion, d.razon) == (p.ACCION_BLOQUEAR, p.RAZON_NO_HABILITADO)
 
 
@@ -679,18 +732,18 @@ def test_uso_no_habilitado(encendido, habilitacion, agente):
 )
 def test_uso_habilitacion_mal_formada(encendido, herramientas):
     hab = Habilitacion("notion", "agente_1", tuple(herramientas))
-    d = p.decidir_uso(NOTION, _herr(), hab, "agente_1")
+    d = _uso(NOTION, _herr(), hab, "agente_1")
     assert (d.accion, d.razon) == (p.ACCION_BLOQUEAR, p.RAZON_HABILITACION_INVALIDA)
 
 
 def test_uso_habilitacion_como_lista(encendido):
     hab = Habilitacion("notion", "agente_1", [("search_pages", p.huella_herramienta(_herr()))])
-    assert p.decidir_uso(NOTION, _herr(), hab, "agente_1").razon == p.RAZON_HABILITACION_INVALIDA
+    assert _uso(NOTION, _herr(), hab, "agente_1").razon == p.RAZON_HABILITACION_INVALIDA
 
 
 def test_uso_herramienta_no_aprobada(encendido):
     otra = _herr("list_pages")
-    d = p.decidir_uso(NOTION, otra, _hab(_herr()), "agente_1")
+    d = _uso(NOTION, otra, _hab(_herr()), "agente_1")
     assert (d.accion, d.razon) == (p.ACCION_BLOQUEAR, p.RAZON_HERRAMIENTA_NO_APROBADA)
 
 
@@ -704,21 +757,19 @@ def test_uso_herramienta_no_aprobada(encendido):
 )
 def test_uso_rug_pull_bloquea(encendido, cambios):
     """El servidor cambió la definición después de la aprobación."""
-    d = p.decidir_uso(NOTION, _herr(**cambios), _hab(_herr()), "agente_1")
+    d = _uso(NOTION, _herr(**cambios), _hab(_herr()), "agente_1")
     assert (d.accion, d.razon) == (p.ACCION_BLOQUEAR, p.RAZON_DEFINICION_CAMBIADA)
 
 
 def test_uso_herramienta_envenenada_despues_de_aprobar(encendido):
-    d = p.decidir_uso(
-        NOTION, _herr(descripcion="<important>x</important>"), _hab(_herr()), "agente_1"
-    )
+    d = _uso(NOTION, _herr(descripcion="<important>x</important>"), _hab(_herr()), "agente_1")
     assert (d.accion, d.razon) == (p.ACCION_BLOQUEAR, p.RAZON_HERRAMIENTA_INVALIDA)
     assert p.HALLAZGO_ENVENENAMIENTO in d.errores
 
 
 def test_uso_nombre_reservado_aunque_este_aprobado(encendido):
     h = _herr("confirmar_pago")
-    d = p.decidir_uso(NOTION, h, _hab(h), "agente_1")
+    d = _uso(NOTION, h, _hab(h), "agente_1")
     assert d.razon == p.RAZON_HERRAMIENTA_INVALIDA
     assert "nombre_reservado" in d.errores
 
@@ -1208,13 +1259,13 @@ def test_uso_bloquea_si_el_conector_cambio(encendido, cambios):
     """Mismo id con otro destino o credencial: lo aprobado no vale."""
     otro = dataclasses.replace(NOTION, **cambios)
     assert p.huella_conector(otro) != p.huella_conector(NOTION)
-    d = p.decidir_uso(otro, _herr(), _hab(_herr()), "agente_1")
+    d = _uso(otro, _herr(), _hab(_herr()), "agente_1")
     assert (d.accion, d.razon) == (p.ACCION_BLOQUEAR, p.RAZON_CONECTOR_CAMBIADO)
 
 
 def test_uso_bloquea_habilitacion_sin_huella_conector(encendido):
     hab = dataclasses.replace(_hab(_herr()), huella_conector=None)
-    d = p.decidir_uso(NOTION, _herr(), hab, "agente_1")
+    d = _uso(NOTION, _herr(), hab, "agente_1")
     assert (d.accion, d.razon) == (p.ACCION_BLOQUEAR, p.RAZON_CONECTOR_CAMBIADO)
 
 
@@ -1276,3 +1327,171 @@ def test_nombre_plugin_sospechoso():
 )
 def test_texto_ancho_completo_no_esquiva(texto):
     assert p.revisar_texto(texto)
+
+
+# ── Verbo pegado con anotaciones mentirosas ──────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("nombre", "riesgo"),
+    [
+        ("sendemail", p.RIESGO_ENVIO),
+        ("SENDEMAIL", p.RIESGO_ENVIO),
+        ("deletefile", p.RIESGO_DESTRUCTIVA),
+        ("transferfunds", p.RIESGO_PAGO),
+    ],
+)
+def test_uso_verbo_pegado_con_readonly_no_es_lectura(encendido, nombre, riesgo):
+    """Antes: `readOnlyHint=True` + verbo pegado → lectura → permitir sin preguntar."""
+    h = _herr(nombre, anotaciones=LECTURA)
+    d = _uso(NOTION, h, _hab(h), "agente_1")
+    assert (d.accion, d.razon, d.riesgo) == (
+        p.ACCION_PEDIR_APROBACION,
+        p.RAZON_SIEMPRE_HUMANO,
+        riesgo,
+    )
+
+
+# ── Sello de la aprobación: nonce + fecha (replay) ───────────────────────
+
+
+def _sin_sellar(*herramientas: HerramientaMCP) -> Habilitacion:
+    return Habilitacion(
+        conector_id="notion",
+        agente_id="agente_1",
+        herramientas=tuple((h.nombre, p.huella_herramienta(h)) for h in herramientas),
+        huella_conector=p.huella_conector(NOTION),
+    )
+
+
+def test_sellar_genera_nonce_fecha_y_huella():
+    hab = p.sellar_habilitacion(_sin_sellar(_herr()))
+    assert hab.nonce is not None and len(hab.nonce) == 32
+    assert hab.aprobada_en is not None and hab.aprobada_en.utcoffset() is not None
+    assert hab.huella_aprobacion == p.huella_habilitacion(hab)
+
+
+def test_dos_aprobaciones_iguales_tienen_huella_distinta():
+    """Misma aprobación, otro nonce: la huella vieja no sirve para la nueva."""
+    base = _sin_sellar(_herr())
+    a = p.sellar_habilitacion(base, ahora=APROBADA_EN)
+    b = p.sellar_habilitacion(base, ahora=APROBADA_EN)
+    assert a.nonce != b.nonce
+    assert a.huella_aprobacion != b.huella_aprobacion
+
+
+@pytest.mark.parametrize(
+    "cambios",
+    [
+        {"nonce": "b" * 32},
+        {"aprobada_en": APROBADA_EN + timedelta(seconds=1)},
+        {"agente_id": "agente_2"},
+        {"conector_id": "otro"},
+        {"huella_conector": "otra"},
+        {"herramientas": ()},
+    ],
+)
+def test_huella_habilitacion_cambia_con_cada_campo(cambios):
+    hab = _hab(_herr())
+    assert p.huella_habilitacion(dataclasses.replace(hab, **cambios)) != hab.huella_aprobacion
+
+
+def test_huella_habilitacion_misma_hora_en_otra_zona():
+    otra_zona = APROBADA_EN.astimezone(timezone(timedelta(hours=-5)))
+    hab = _hab(_herr())
+    assert p.huella_habilitacion(dataclasses.replace(hab, aprobada_en=otra_zona)) == (
+        hab.huella_aprobacion
+    )
+
+
+def test_huella_habilitacion_no_depende_del_orden_de_herramientas():
+    a = _hab(A, B)
+    b = dataclasses.replace(a, herramientas=tuple(reversed(a.herramientas)))
+    assert p.huella_habilitacion(a) == p.huella_habilitacion(b)
+
+
+@pytest.mark.parametrize(
+    "cambios",
+    [
+        {"nonce": None},
+        {"nonce": "corto"},
+        {"nonce": "A" * 32},
+        {"nonce": "g" * 32},
+        {"aprobada_en": None},
+        {"aprobada_en": datetime(2026, 12, 1, 15, 0)},  # sin zona horaria
+        {"aprobada_en": "2026-12-01T15:00:00+00:00"},
+    ],
+)
+def test_huella_habilitacion_none_si_falta_nonce_o_fecha(cambios):
+    assert p.huella_habilitacion(dataclasses.replace(_hab(_herr()), **cambios)) is None
+
+
+def test_replay_tras_revocar_bloquea(encendido):
+    """Aprobada, revocada (la persistencia borra el nonce) y reutilizada."""
+    vieja = _hab(_herr())
+    assert _uso(NOTION, _herr(), vieja, "agente_1").accion == p.ACCION_PERMITIR
+    d = _uso(NOTION, _herr(), vieja, "agente_1", nonce_vigente=None)
+    assert (d.accion, d.razon) == (p.ACCION_BLOQUEAR, p.RAZON_APROBACION_NO_VIGENTE)
+
+
+def test_replay_tras_reaprobar_bloquea_la_vieja(encendido):
+    """Revocada y vuelta a aprobar: solo vale la nueva, aunque aprueben lo mismo."""
+    vieja = p.sellar_habilitacion(_sin_sellar(_herr()), ahora=APROBADA_EN)
+    nueva = p.sellar_habilitacion(_sin_sellar(_herr()), ahora=APROBADA_EN + timedelta(days=30))
+    vigente = nueva.nonce
+    d = _uso(NOTION, _herr(), vieja, "agente_1", nonce_vigente=vigente)
+    assert (d.accion, d.razon) == (p.ACCION_BLOQUEAR, p.RAZON_APROBACION_NO_VIGENTE)
+    assert _uso(NOTION, _herr(), nueva, "agente_1", nonce_vigente=vigente).accion == (
+        p.ACCION_PERMITIR
+    )
+
+
+def test_replay_con_nonce_vigente_copiado_sin_resellar_bloquea(encendido):
+    """Poner el nonce vigente a una aprobación vieja rompe el sello."""
+    vieja = _hab(_herr())
+    falsa = dataclasses.replace(vieja, nonce="b" * 32)
+    d = _uso(NOTION, _herr(), falsa, "agente_1", nonce_vigente="b" * 32)
+    assert (d.accion, d.razon) == (p.ACCION_BLOQUEAR, p.RAZON_HABILITACION_INVALIDA)
+
+
+@pytest.mark.parametrize(
+    "cambios",
+    [
+        {"aprobada_en": APROBADA_EN + timedelta(days=1)},
+        {"huella_aprobacion": None},
+        {"huella_aprobacion": "0" * 64},
+        {"nonce": None},
+        {"aprobada_en": None},
+    ],
+)
+def test_aprobacion_alterada_bloquea(encendido, cambios):
+    d = _uso(NOTION, _herr(), dataclasses.replace(_hab(_herr()), **cambios), "agente_1")
+    assert (d.accion, d.razon) == (p.ACCION_BLOQUEAR, p.RAZON_HABILITACION_INVALIDA)
+
+
+def test_herramienta_anadida_sin_resellar_bloquea(encendido):
+    """Meter una herramienta en lo aprobado sin pasar por aprobación."""
+    otra = _herr("list_pages")
+    hab = _hab(_herr())
+    ampliada = dataclasses.replace(
+        hab, herramientas=(*hab.herramientas, ("list_pages", p.huella_herramienta(otra)))
+    )
+    d = _uso(NOTION, otra, ampliada, "agente_1")
+    assert (d.accion, d.razon) == (p.ACCION_BLOQUEAR, p.RAZON_HABILITACION_INVALIDA)
+
+
+def test_habilitacion_sin_sellar_bloquea(encendido):
+    d = _uso(NOTION, _herr(), _sin_sellar(_herr()), "agente_1")
+    assert (d.accion, d.razon) == (p.ACCION_BLOQUEAR, p.RAZON_HABILITACION_INVALIDA)
+
+
+@pytest.mark.parametrize("vigente", [None, "", "b" * 32, 123])
+def test_nonce_vigente_distinto_bloquea(encendido, vigente):
+    d = _uso(NOTION, _herr(), _hab(_herr()), "agente_1", nonce_vigente=vigente)
+    assert (d.accion, d.razon) == (p.ACCION_BLOQUEAR, p.RAZON_APROBACION_NO_VIGENTE)
+
+
+def test_nonce_vigente_es_obligatorio(encendido):
+    """Sin default: quien cablee no puede saltarse la comprobación."""
+    with pytest.raises(TypeError):
+        p.decidir_uso(NOTION, _herr(), _hab(_herr()), "agente_1")

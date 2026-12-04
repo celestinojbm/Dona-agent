@@ -46,6 +46,11 @@ Reglas de F26:
 - La aprobación también se liga a la huella del conector (id, URL,
   transporte, autenticación y referencia al secreto). Si cambia la URL o el
   secreto con el mismo id, lo aprobado no vale: hay que aprobar de nuevo.
+- Cada aprobación lleva un nonce y su fecha, sellados en `huella_aprobacion`
+  junto con el conector, el agente y las herramientas. `decidir_uso` solo
+  acepta la aprobación cuyo nonce es el vigente (el que guarda la
+  persistencia): una aprobación vieja (revocada, reemplazada o encolada antes
+  de revocar) no se puede reutilizar (replay).
 - Uso: `lectura` se permite; `escritura` pide confirmación; `destructiva`,
   `envio` y `pago` son siempre humanas.
 - Ampliar lo aprobado (herramientas nuevas o con definición distinta) pide
@@ -64,13 +69,16 @@ conecta ni se usa nada. Se lee en cada llamada, sin cachear, para que
 from __future__ import annotations
 
 import hashlib
+import hmac
 import ipaddress
 import json
 import os
 import re
+import secrets
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from agent.sanitize import _PATRONES_INYECCION, _RE_DELIMITADOR_FUGA, sanitizar_datos_externos
@@ -155,6 +163,7 @@ RAZON_REDUCE_ALCANCE = "reduce_alcance"
 RAZON_CAMBIO_REQUIERE_APROBACION = "cambio_requiere_aprobacion"
 RAZON_SIN_CAMBIOS = "sin_cambios"
 RAZON_HABILITACION_INVALIDA = "habilitacion_invalida"
+RAZON_APROBACION_NO_VIGENTE = "aprobacion_no_vigente"
 
 # Se usan con `fullmatch`: con `match` + `$`, un salto de línea final pasaba.
 _ID_VALIDO = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*")
@@ -164,6 +173,8 @@ _NOMBRE_HERRAMIENTA_VALIDO = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
 # Espacio de nombres propio: nunca un secreto de la plataforma.
 _REFERENCIA_SECRETO_VALIDA = re.compile(r"MCP_[A-Z0-9]+(?:_[A-Z0-9]+)*")
 LARGO_MAXIMO_REFERENCIA_SECRETO = 64
+# `secrets.token_hex(16)` o más largo.
+_NONCE_VALIDO = re.compile(r"[0-9a-f]{32,128}")
 _ETIQUETA_DNS = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _VERSION_VALIDA = re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}")
 # Sufijos y nombres que apuntan a redes internas o a la propia máquina.
@@ -177,6 +188,9 @@ _SUFIJOS_INTERNOS = (
     ".corp",
     ".private",
     ".arpa",
+    # Kubernetes: `kubernetes.default.svc`, `api.ns.svc.cluster.local`.
+    ".svc",
+    ".cluster.local",
 )
 
 # ── Envenenamiento de herramientas ────────────────────────────────────────
@@ -273,6 +287,21 @@ _SUSTANTIVOS_DINERO = frozenset(
     {"payment", "payments", "money", "funds", "pago", "pagos", "dinero", "fondos"}
 )
 _TOKENS_NOMBRE = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
+# Verbo fuerte pegado a otra palabra sin separador: `sendemail`, `SENDEMAIL`,
+# `deletefile`, `transferfunds`. El tokenizador no los separa, así que un
+# token que EMPIEZA por un verbo fuerte cuenta como ese verbo, salvo que lo
+# que sigue sea solo flexión o derivación («sender», «deleted», «refunds»,
+# «deployments», «assignee»): esos son sustantivos o participios de lectura.
+# Solo verbos de 5+ letras y `send`: los cortos (pay, drop, kill, exec, edit,
+# wipe) son prefijo de palabras comunes (payload, paypal, dropdown, dropbox,
+# execution, editor) y subirían herramientas de lectura sin motivo.
+_SUFIJOS_FLEXION = frozenset({
+    "s", "es", "d", "ed", "red", "n", "r", "er", "ers", "rs", "or", "ors",
+    "ing", "ings", "ring", "ment", "ments", "ee", "ees", "able", "ability",
+    "al", "als", "ion", "ions", "ation", "ations", "ive",
+})  # fmt: skip
+_LARGO_MINIMO_VERBO_PEGADO = 5
+_VERBOS_PEGADOS_CORTOS = frozenset({"send"})
 
 # Claves permitidas en un manifiesto de plugin. Cualquier otra (hooks,
 # scripts, comandos, mcpServers con stdio…) invalida el manifiesto.
@@ -356,6 +385,11 @@ class Habilitacion:
     `herramientas` son pares (nombre, huella aprobada). `huella_conector` es
     `huella_conector(conector)` en el momento de aprobar: sin ella, o si el
     conector cambió de URL o de secreto, `decidir_uso` bloquea.
+
+    `nonce`, `aprobada_en` y `huella_aprobacion` los pone
+    `sellar_habilitacion` al aprobar. La persistencia guarda el nonce vigente
+    de cada (conector, agente) y lo cambia o lo borra al revocar o reaprobar:
+    `decidir_uso` rechaza cualquier otra aprobación (replay).
     """
 
     conector_id: str
@@ -363,6 +397,9 @@ class Habilitacion:
     herramientas: tuple[tuple[str, str], ...] = ()
     revocada: bool = False
     huella_conector: str | None = None
+    nonce: str | None = None
+    aprobada_en: datetime | None = None
+    huella_aprobacion: str | None = None
 
 
 @dataclass(frozen=True)
@@ -564,6 +601,20 @@ def _tokens(nombre: str) -> list[str]:
     ]
 
 
+def _restos_verbo_pegado(tokens: Sequence[str], fuertes: frozenset[str]) -> set[str]:
+    """Lo que sigue a un verbo fuerte pegado (`sendemail` → {"email"})."""
+    restos: set[str] = set()
+    for token in tokens:
+        for verbo in fuertes:
+            if len(verbo) < _LARGO_MINIMO_VERBO_PEGADO and verbo not in _VERBOS_PEGADOS_CORTOS:
+                continue
+            if token.startswith(verbo):
+                resto = token[len(verbo) :]
+                if resto and resto not in _SUFIJOS_FLEXION:
+                    restos.add(resto)
+    return restos
+
+
 def riesgo_por_nombre(nombre: str) -> str | None:
     """Riesgo que sugiere el nombre, o `None` si no sugiere nada."""
     tokens = _tokens(nombre)
@@ -572,8 +623,12 @@ def riesgo_por_nombre(nombre: str) -> str | None:
     todos = set(tokens)
     for riesgo in (RIESGO_PAGO, RIESGO_ENVIO, RIESGO_DESTRUCTIVA, RIESGO_ESCRITURA):
         fuertes, ambiguos = _VERBOS[riesgo]
-        if todos & fuertes or tokens[0] in ambiguos:
-            if riesgo in (RIESGO_ENVIO, RIESGO_ESCRITURA) and todos & _SUSTANTIVOS_DINERO:
+        restos = _restos_verbo_pegado(tokens, fuertes)
+        if todos & fuertes or tokens[0] in ambiguos or restos:
+            if (
+                riesgo in (RIESGO_ENVIO, RIESGO_ESCRITURA)
+                and (todos | restos) & _SUSTANTIVOS_DINERO
+            ):
                 return RIESGO_PAGO
             return riesgo
     return None
@@ -704,6 +759,79 @@ def revisar_herramienta(
     )
 
 
+# ── Sello de la aprobación ────────────────────────────────────────────────
+
+
+def _fecha_canonica(fecha: object) -> str | None:
+    """ISO-8601 en UTC, o `None` si no es una fecha con zona horaria."""
+    if not isinstance(fecha, datetime) or fecha.utcoffset() is None:
+        return None
+    return fecha.astimezone(UTC).isoformat()
+
+
+def huella_habilitacion(habilitacion: Habilitacion) -> str | None:
+    """sha256 de lo aprobado + nonce + fecha. `None` si falta el nonce o la fecha.
+
+    Entran el conector, el agente, las herramientas (ordenadas), la huella del
+    conector, el nonce y la fecha de aprobación. `revocada` no entra: revocar
+    se decide con el nonce vigente, no con el sello.
+    """
+    fecha = _fecha_canonica(habilitacion.aprobada_en)
+    nonce = habilitacion.nonce
+    pares = habilitacion.herramientas
+    if (
+        fecha is None
+        or not isinstance(nonce, str)
+        or not _NONCE_VALIDO.fullmatch(nonce)
+        or not isinstance(pares, tuple)
+    ):
+        return None
+    try:
+        herramientas = sorted([list(par) for par in pares])
+        datos = {
+            "conector_id": habilitacion.conector_id,
+            "agente_id": habilitacion.agente_id,
+            "herramientas": herramientas,
+            "huella_conector": habilitacion.huella_conector,
+            "nonce": nonce,
+            "aprobada_en": fecha,
+        }
+        canonico = _canonico(datos)
+    except (TypeError, ValueError):
+        return None
+    return hashlib.sha256(canonico.encode("utf-8")).hexdigest()
+
+
+def sellar_habilitacion(
+    habilitacion: Habilitacion,
+    *,
+    ahora: datetime | None = None,
+    nonce: str | None = None,
+) -> Habilitacion:
+    """Copia de la habilitación con nonce nuevo, fecha de aprobación y sello.
+
+    Se llama al aprobar (y al reaprobar). El nonce devuelto es el que la
+    persistencia guarda como vigente. Sin `nonce`, se genera uno aleatorio.
+    """
+    sellada = replace(
+        habilitacion,
+        nonce=nonce if nonce is not None else secrets.token_hex(16),
+        aprobada_en=ahora if ahora is not None else datetime.now(UTC),
+        huella_aprobacion=None,
+    )
+    return replace(sellada, huella_aprobacion=huella_habilitacion(sellada))
+
+
+def _sello_valido(habilitacion: Habilitacion) -> bool:
+    esperada = huella_habilitacion(habilitacion)
+    sello = habilitacion.huella_aprobacion
+    return (
+        esperada is not None
+        and isinstance(sello, str)
+        and hmac.compare_digest(sello.encode("utf-8"), esperada.encode("utf-8"))
+    )
+
+
 # ── Decisiones ────────────────────────────────────────────────────────────
 
 
@@ -766,11 +894,17 @@ def decidir_uso(
     habilitacion: Habilitacion | None,
     agente_id: str,
     riesgo_minimo: str | None = None,
+    *,
+    nonce_vigente: str | None,
 ) -> DecisionUso:
     """¿Puede el agente usar esta herramienta ahora?
 
     `lectura` se permite; `escritura` pide confirmación (preparar → confirmar);
     `destructiva`, `envio` y `pago` son siempre humanas.
+
+    `nonce_vigente` es el nonce que la persistencia guarda para esta
+    habilitación (`None` si se revocó o nunca se aprobó). Es obligatorio y
+    sin default: quien cablee no puede olvidar la comprobación de replay.
     """
     if not conectores_habilitados():
         return DecisionUso(ACCION_BLOQUEAR, RAZON_FLAG_APAGADO)
@@ -792,6 +926,15 @@ def decidir_uso(
     # Mismo id con otra URL, transporte o secreto: lo aprobado era otro destino.
     if habilitacion.huella_conector != huella_conector(conector):
         return DecisionUso(ACCION_BLOQUEAR, RAZON_CONECTOR_CAMBIADO)
+    # Sello: nada de lo aprobado (herramientas, conector, nonce, fecha) se
+    # tocó después de aprobar.
+    if not _sello_valido(habilitacion):
+        return DecisionUso(ACCION_BLOQUEAR, RAZON_HABILITACION_INVALIDA)
+    # Replay: solo vale la aprobación cuyo nonce es el vigente.
+    if not isinstance(nonce_vigente, str) or not hmac.compare_digest(
+        habilitacion.nonce.encode("utf-8"), nonce_vigente.encode("utf-8")
+    ):
+        return DecisionUso(ACCION_BLOQUEAR, RAZON_APROBACION_NO_VIGENTE)
     revision = revisar_herramienta(conector.id, herramienta, riesgo_minimo)
     if not revision.ofrecible:
         return DecisionUso(

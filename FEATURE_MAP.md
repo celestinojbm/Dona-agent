@@ -282,7 +282,8 @@ Checks obligatorios en `main` (branch protection): `Suite completa (pytest)`,
 ### 31. Conectores MCP y plugins (F26) — sin clasificar → 🔴 (propuesto 🟢)
 - **Archivos:** `agent/conectores/` (`politica.py`: `validar_url`,
   `validar_conector`, `revisar_texto`, `revisar_herramienta`,
-  `clasificar_riesgo`, `huella_herramienta`, `decidir_conexion`, `decidir_uso`,
+  `clasificar_riesgo`, `huella_herramienta`, `sellar_habilitacion`,
+  `huella_habilitacion`, `decidir_conexion`, `decidir_uso`,
   `decidir_cambio`, `diferencias_definicion`, `cargar_plugin`,
   `sanear_resultado`, `describir_conexion`). Política pura: no abre
   conexiones, no guarda credenciales, no persiste y **no está cableada** a
@@ -291,14 +292,19 @@ Checks obligatorios en `main` (branch protection): `Suite completa (pytest)`,
   por defecto).
 - **Invariantes:** con el flag apagado no se conecta ni se usa nada. Solo
   conectores remotos HTTPS (`http`/`sse`), nunca `stdio`; host DNS exacto en
-  el puerto 443, sin IPs, hosts internos, credenciales ni query en la URL. El
+  el puerto 443, sin IPs, hosts internos (incluidos `.svc` y `.cluster.local`
+  de Kubernetes), credenciales ni query en la URL. El
   conector guarda la referencia al secreto (siempre `MCP_*`, nunca un secreto
   de la plataforma), nunca el valor. Conectar siempre pide aprobación humana.
   La aprobación se liga a la huella del conector (id, URL, transporte,
-  autenticación, secreto): si cambia, lo aprobado se bloquea. Descripciones y esquemas del servidor son datos
-  externos: con inyección, envenenamiento o caracteres invisibles, la
-  herramienta no se ofrece. Riesgo fail-closed (máximo de anotaciones MCP con
-  defaults del spec y nombre); sin anotaciones es destructiva. Nombres
+  autenticación, secreto): si cambia, lo aprobado se bloquea. Cada aprobación
+  lleva nonce y fecha sellados en `huella_aprobacion`; `decidir_uso` exige el
+  `nonce_vigente` que guarda la persistencia, así que una aprobación vieja
+  (revocada o reemplazada) no se reutiliza. Descripciones y esquemas del
+  servidor son datos externos: con inyección, envenenamiento o caracteres
+  invisibles, la herramienta no se ofrece. Riesgo fail-closed (máximo de
+  anotaciones MCP con defaults del spec y nombre, incluido un verbo fuerte
+  pegado como `sendemail`); sin anotaciones es destructiva. Nombres
   `preparar_`/`confirmar_`/`cancelar_` reservados. Uso: `lectura` se permite,
   `escritura` pide confirmación, `destructiva`/`envio`/`pago` son siempre
   humanas. La aprobación se liga a la huella sha256 de cada herramienta: si el
