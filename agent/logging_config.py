@@ -3,8 +3,10 @@
 """
 En producción (ENVIRONMENT=production):
   - Logs en formato JSON (una línea por entrada) para parseo automático en Render/Datadog.
-  - Redaction de PII (teléfono, email, tokens) en cualquier registro con nivel INFO o superior.
-  - Texto de mensajes truncado a 40 chars en logs.
+  - Redaction de PII (teléfono, email, tokens) en cualquier registro con nivel INFO o superior,
+    incluido el traceback de la excepción (`exception`) y el `stack_info` (`stack`).
+  - NO trunca `msg` automáticamente: `truncar_mensaje()` existe como helper,
+    pero quien loguee texto del usuario debe llamarlo explícitamente.
 
 En desarrollo:
   - Formato legible (texto plano).
@@ -58,6 +60,13 @@ _PATRON_API_KEY = re.compile(
     r")\b"
 )
 
+# Token de /webhook/inbound/<token>: base64url(nonce|telefono).hmac_sha256_hex.
+# Es credencial sin expiración y lleva el teléfono en base64; el middleware
+# de main.py loguea la ruta en INFO en cada request.
+# El lookbehind ancla al inicio del tramo: sin él, un "a-a-a-..." largo
+# reintenta desde cada guion y el coste se vuelve cuadrático.
+_PATRON_TOKEN_INBOUND = re.compile(r"(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{16,}\.[a-f0-9]{64}(?![a-f0-9])")
+
 
 def enmascarar_telefono(texto: str) -> str:
     """Enmascara números de teléfono: 521234567890 → 5212****7890."""
@@ -78,6 +87,7 @@ def redactar_pii(texto: str) -> str:
         return texto
     # Orden importa: primero los tokens (que contienen dígitos largos, podrían
     # ser confundidos con teléfonos), después email, después teléfono.
+    texto = _PATRON_TOKEN_INBOUND.sub("[REDACTED_TOKEN]", texto)
     texto = _PATRON_API_KEY.sub("[REDACTED_KEY]", texto)
     texto = _PATRON_BEARER.sub("Bearer [REDACTED]", texto)
     texto = _PATRON_EMAIL.sub(_enmascarar_email, texto)
@@ -114,10 +124,18 @@ class JsonFormatter(logging.Formatter):
             "msg": mensaje,
         }
         if record.exc_info and record.exc_info[0]:
-            # Stacktrace queda completo (no se redacta dentro del traceback,
-            # pero los frames usualmente no contienen PII; los argumentos sí
-            # podrían — si hace falta, subí el nivel a DEBUG).
-            entry["exception"] = self.formatException(record.exc_info)
+            # El traceback conserva su estructura (frames, líneas, tipo de
+            # excepción), pero el mensaje de la excepción y su cadena
+            # (__cause__/__context__) suelen llevar PII: f"teléfono {tel}
+            # inválido", URLs de httpx con tokens, etc. Se redacta igual que
+            # `msg`. En DEBUG queda intacto.
+            texto_exc = self.formatException(record.exc_info)
+            entry["exception"] = redactar_pii(texto_exc) if debe_redactar else texto_exc
+        if record.stack_info:
+            # `logger.x(..., stack_info=True)`: antes se descartaba en
+            # silencio. Mismo criterio de redaction que el traceback.
+            texto_stack = self.formatStack(record.stack_info)
+            entry["stack"] = redactar_pii(texto_stack) if debe_redactar else texto_stack
 
         # Campos extra estándar usados por el middleware de main.py.
         for key in ("request_id", "telefono", "ruta", "duracion_ms", "status_code"):
@@ -172,6 +190,20 @@ def configurar_logging():
         ))
 
     root.addHandler(handler)
+
+    if es_produccion:
+        # Los tracebacks de requests no manejados los emite uvicorn por
+        # "uvicorn.error" ("Exception in ASGI application"). Con gunicorn +
+        # UvicornWorker ese logger trae los handlers de gunicorn y
+        # propagate=False (con uvicorn directo, idem en "uvicorn" vía su
+        # dictConfig), así que nunca pasaban por el JsonFormatter: traceback
+        # crudo, con PII, en stderr. Se reencaminan al root.
+        # Lista NUEVA, no .clear(): UvicornWorker asigna la MISMA lista que
+        # gunicorn.error; vaciarla in-place dejaría mudo a gunicorn.
+        for nombre in ("uvicorn", "uvicorn.error"):
+            logger_uv = logging.getLogger(nombre)
+            logger_uv.handlers = []
+            logger_uv.propagate = True
 
     # Silenciar loggers ruidosos en producción.
     if es_produccion:
