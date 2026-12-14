@@ -2,6 +2,7 @@
 
 Fecha: 2026-12-14
 Estado: dirección elegida por Celestino en la Fase 0 del rediseño.
+Fuente de la decisión: [`docs/rediseno/fase-0/README.md`](../rediseno/fase-0/README.md).
 Alcance: landing pública `usadona.com` y panel web en `landing/`.
 
 Este documento define una sola dirección: la **B**. Cualquier texto anterior
@@ -158,7 +159,10 @@ Preguntas abiertas para Celestino (no decididas aquí):
 
 ## 10. Historial
 
-La exploración de mayo de 2026 con tres prototipos visuales (etiquetados
-A/B/C, donde su «B» era «Prompt to Production») se retiró de este directorio.
-Esas etiquetas no corresponden a la dirección B de este documento. Se puede
-recuperar desde el historial de git si hace falta como referencia visual.
+La exploración de mayo de 2026 con tres prototipos visuales está en
+[`landing-premium-prototypes/`](landing-premium-prototypes/README.md) como
+material histórico. Sus etiquetas A/B/C son anteriores a esta decisión: su
+«B» («Prompt to Production») no es la dirección B de este documento.
+
+La investigación, las dos direcciones evaluadas y la decisión están en
+[`docs/rediseno/fase-0/`](../rediseno/fase-0/README.md).

@@ -6,7 +6,9 @@ Estas instrucciones aplican dentro de `landing/`.
 
 Celestino eligió la **dirección B**: Dona es una **plataforma multimodelo**
 (Estudio, Flujos, créditos). Es la única dirección válida para la landing y el
-panel. Antes de cambios visuales, UX o copy, lee:
+panel. Fuente de la decisión:
+[`../docs/rediseno/fase-0/README.md`](../docs/rediseno/fase-0/README.md).
+Antes de cambios visuales, UX o copy, lee:
 
 - `../docs/vision/DONA_LANDING_PREMIUM_REDESIGN_BRIEF.md` — la dirección B
   completa. Manda en público, promesa, menú y copy.
