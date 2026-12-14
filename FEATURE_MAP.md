@@ -261,6 +261,87 @@ Checks obligatorios en `main` (branch protection): `Suite completa (pytest)`,
 - **Tests:** `tests/test_canales_f35.py`.
 - **Verificar:** `pytest tests/test_canales_f35.py`.
 
+### 29. Rutinas programadas y disparadores (F25) — sin clasificar → 🔴 (propuesto 🟢)
+- **Archivos:** `agent/rutinas/` (`politica.py`: `validar_rutina`,
+  `proxima_ejecucion`, `clave_disparo`, `decidir_disparo`, `registrar_resultado`,
+  `describir_disparador`, `proposito_canal`). Política pura: no programa jobs, no
+  persiste, no ejecuta, no envía y **no está cableada** a `agent/scheduler.py`,
+  `main.py` ni `brain.py`. Flag `DONA_RUTINAS_ENABLED` (apagado por defecto).
+- **Invariantes:** la autonomía la decide F1 (`evaluar_politica`), nunca F25: con
+  F1 apagado toda rutina pide aprobación; envíos y destructivas, siempre. Una
+  rutina no puede tocar permisos, autonomía ni credenciales. Granularidad mínima
+  diaria; eventos solo de lista cerrada y con tope por día. Validación
+  fail-closed (un campo que sobra invalida la rutina). Sin recuperación en lote
+  (> 30 min de retraso → se omite). Idempotencia por clave de disparo y rechazo
+  de horarios que no corresponden al disparador. 3 fallos seguidos → pausa.
+- **Zona:** propuesta 🟢 verde mientras no esté cableada (sin efecto en runtime);
+  el PR que la cablee al scheduler será 🟡. La fila de
+  `docs/ops/zonificacion-autonomia.md` (archivo ROJO) la aplica Celestino.
+- **Tests:** `tests/test_rutinas_f25.py`.
+- **Verificar:** `pytest tests/test_rutinas_f25.py`.
+### 31. Conectores MCP y plugins (F26) — sin clasificar → 🔴 (propuesto 🟢)
+- **Archivos:** `agent/conectores/` (`politica.py`: `validar_url`,
+  `validar_conector`, `revisar_texto`, `revisar_herramienta`,
+  `clasificar_riesgo`, `huella_herramienta`, `sellar_habilitacion`,
+  `huella_habilitacion`, `decidir_conexion`, `decidir_uso`,
+  `decidir_cambio`, `diferencias_definicion`, `cargar_plugin`,
+  `sanear_resultado`, `describir_conexion`). Política pura: no abre
+  conexiones, no guarda credenciales, no persiste y **no está cableada** a
+  `main.py`, `brain.py`, `tools_registry.py` ni `crypto.py`. Única dependencia
+  interna: `agent/sanitize.py`. Flag `DONA_CONECTORES_MCP_ENABLED` (apagado
+  por defecto).
+- **Invariantes:** con el flag apagado no se conecta ni se usa nada. Solo
+  conectores remotos HTTPS (`http`/`sse`), nunca `stdio`; host DNS exacto en
+  el puerto 443, sin IPs, hosts internos (incluidos `.svc` y `.cluster.local`
+  de Kubernetes), credenciales ni query en la URL. El
+  conector guarda la referencia al secreto (siempre `MCP_*`, nunca un secreto
+  de la plataforma), nunca el valor. Conectar siempre pide aprobación humana.
+  La aprobación se liga a la huella del conector (id, URL, transporte,
+  autenticación, secreto): si cambia, lo aprobado se bloquea. Cada aprobación
+  lleva nonce y fecha sellados en `huella_aprobacion`; `decidir_uso` exige el
+  `nonce_vigente` que guarda la persistencia, así que una aprobación vieja
+  (revocada o reemplazada) no se reutiliza. Descripciones y esquemas del
+  servidor son datos externos: con inyección, envenenamiento o caracteres
+  invisibles, la herramienta no se ofrece. Riesgo fail-closed (máximo de
+  anotaciones MCP con defaults del spec y nombre, incluido un verbo fuerte
+  pegado como `sendemail`); sin anotaciones es destructiva. Nombres
+  `preparar_`/`confirmar_`/`cancelar_` reservados. Uso: `lectura` se permite,
+  `escritura` pide confirmación, `destructiva`/`envio`/`pago` son siempre
+  humanas. La aprobación se liga a la huella sha256 de cada herramienta: si el
+  servidor cambia la definición, queda bloqueada. Reducir (quitar, revocar)
+  es inmediato y nunca se bloquea, ni con el flag apagado. Plugins solo
+  declarativos: claves desconocidas (hooks, scripts) invalidan el manifiesto.
+- **Zona:** propuesta 🟢 verde mientras no esté cableada (sin efecto en
+  runtime); el PR que la cablee (cliente MCP, tabla de habilitaciones, OAuth,
+  `preparar_/confirmar_` por herramienta) será 🔴/🟡: credenciales y efecto
+  externo. La fila de `docs/ops/zonificacion-autonomia.md` (archivo ROJO) la
+  aplica Celestino.
+- **Tests:** `tests/test_conectores_f26.py`.
+- **Verificar:** `pytest tests/test_conectores_f26.py`.
+
+### 30. Entregables compartibles (F27) — sin clasificar → 🔴 (propuesto 🟢)
+- **Archivos:** `agent/entregables/` (`politica.py`: `validar_entregable`,
+  `validar_compartido`, `revisar_contenido`, `decidir_compartir`,
+  `decidir_cambio`, `huella_compartido`, `aprobacion_vigente`,
+  `calcular_vencimiento`, `acceso_externo_vigente`, `describir_compartido`).
+  Política pura: no genera enlaces, no firma tokens, no persiste, no publica y
+  **no está cableada** a `storage.py`, `google_drive.py`, `main.py` ni
+  `brain.py`. Flag `DONA_ENTREGABLES_COMPARTIBLES_ENABLED` (apagado por defecto).
+- **Invariantes:** con el flag apagado no se comparte nada. Compartir fuera del
+  dueño (`destinatarios` o `enlace`) siempre pide aprobación humana, sea cual
+  sea el nivel L1–L4. Un enlace abierto es solo lectura. Todo acceso externo
+  vence (7 días por defecto, 30 como máximo). Tarjetas, SSN, secretos de API,
+  claves privadas o contraseñas bloquean el compartido. La aprobación se liga a
+  la huella sha256 de contenido + forma de compartir. Reducir el alcance
+  (revocar, quitar gente, pasar a solo lectura) es inmediato y nunca se bloquea,
+  ni con el flag apagado. Validación fail-closed.
+- **Zona:** propuesta 🟢 verde mientras no esté cableada (sin efecto en
+  runtime); el PR que la cablee (tabla, enlaces firmados, página pública,
+  `preparar_/confirmar_compartir_entregable`) será 🔴/🟡. La fila de
+  `docs/ops/zonificacion-autonomia.md` (archivo ROJO) la aplica Celestino.
+- **Tests:** `tests/test_entregables_f27.py`.
+- **Verificar:** `pytest tests/test_entregables_f27.py`.
+
 ## Mantener este mapa
 
 - Al añadir un módulo o test nuevo, agrega o actualiza su fila aquí en la misma PR.
