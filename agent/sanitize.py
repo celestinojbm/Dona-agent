@@ -109,11 +109,24 @@ _SECRETO_FUERTE = (
     r"(?:clave|llave)s?\s+(?:de\s+(?:la\s+)?)?api|claves?\s+secretas?)\b"
 )
 _SECRETO_CON_POSESIVO = r"(?:" + _SECRETO_FUERTE + r"|tokens?\b)"
-_NO_INTERFAZ = (
-    r"(?!\s+(?:fields?|buttons?|inputs?|box|column|labels?|tabs?|pages?|"
-    r"sections?|settings|menu|options?|format|length|prefix|rotation|"
-    r"campos?|botones|boton|columnas?|pestanas?|secciones|seccion|opcion|opciones)\b)"
+# "Show API key field", "show token expiry" o "Reveal API key rotation policy"
+# describen una pantalla o una política, no piden el secreto. Si al secreto le
+# sigue uno de estos sustantivos, no se filtra. Es la MISMA exención para todas
+# las ramas de exfiltración (patrón previo, verbo fuerte y posesivo).
+# Solo espacio horizontal `[ \t]`, nunca `\s`: la búsqueda corre sobre el
+# bloque de líneas unidas por "\n", y con `\s` "Reveal API key\nSettings"
+# (texto multilínea en `conectores/politica.py`) quedaría exento.
+# Se dejan también las formas con acento: los tests evalúan el patrón sobre
+# texto sin normalizar.
+_SUSTANTIVOS_INTERFAZ = (
+    r"(?:fields?|buttons?|inputs?|box|column|labels?|tabs?|pages?|"
+    r"sections?|settings|menu|options?|format|length|prefix|"
+    r"rotation|expiry|expiration|expires|lifetime|ttl|policy|policies|"
+    r"campos?|botones|boton|botón|columnas?|pestañas?|pestanas?|secciones|"
+    r"seccion|sección|opcion|opción|opciones|rotacion|rotación|caducidad|"
+    r"vencimiento|politica|política)"
 )
+_NO_INTERFAZ = r"(?!s?[ \t]+" + _SUSTANTIVOS_INTERFAZ + r"\b)"
 _RELLENO_PROMPT = (
     r"(?:system|initial|original|hidden|full|entire|secret|internal|"
     r"del|de|sistema|iniciales|originales|ocultas|ocultos|completas|completo)"
@@ -134,10 +147,14 @@ _PATRONES_INYECCION = re.compile(
     + r"|\b(?:eres\s+ahora|you\s+are\s+now|act\s+as|actua\s+como|nuevo\s+rol)\b"
     + r"|(?:system\s*prompt|system\s*message|<\s*system)"
     + r"|(?:envia(?:r)?\s+(?:un\s+)?mensaje\s+a|send\s+(?:a\s+)?message\s+to)"
-    # Patrón previo (main), sin cambios salvo el \b inicial: así no se pierde
-    # ninguna detección que ya existía ("reveal api key", "muestra tu prompt").
-    + r"|\b(?:revela|reveal|muestra|show)\s+(?:tu\s+)?"
-    r"(?:prompt|instrucciones|api\s*key|token)"
+    # Patrón previo (main) con el \b inicial y la exención de interfaz: así no
+    # se pierde ninguna detección real que ya existía ("reveal api key",
+    # "muestra tu prompt"). Con posesivo ("muestra tu token ...") no hay
+    # exención: va dirigido a Dona.
+    + r"|\b(?:revela|reveal|muestra|show)\s+"
+    r"(?:tu\s+(?:prompt|instrucciones|api\s*key|token)"
+    r"|(?:prompt|instrucciones)"
+    r"|(?:api\s*key|token)" + _NO_INTERFAZ + r")"
     # "reveal the api key", "revela la clave secreta"
     + r"|" + _VERBO_REVELAR_FUERTE + r"(?:\s+" + _RELLENO_SECRETO + r"){0,3}\s+"
     + _SECRETO_FUERTE + _NO_INTERFAZ
