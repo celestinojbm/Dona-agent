@@ -116,17 +116,34 @@ _SECRETO_CON_POSESIVO = r"(?:" + _SECRETO_FUERTE + r"|tokens?\b)"
 # Solo espacio horizontal `[ \t]`, nunca `\s`: la búsqueda corre sobre el
 # bloque de líneas unidas por "\n", y con `\s` "Reveal API key\nSettings"
 # (texto multilínea en `conectores/politica.py`) quedaría exento.
-# Se dejan también las formas con acento: los tests evalúan el patrón sobre
-# texto sin normalizar.
+# "prefix" NO está: el prefijo de una clave ya es parte del secreto.
+# Se dejan también las formas con acento: `conectores/politica.py` evalúa el
+# patrón sobre texto NFKC, que conserva los acentos.
 _SUSTANTIVOS_INTERFAZ = (
     r"(?:fields?|buttons?|inputs?|box|column|labels?|tabs?|pages?|"
-    r"sections?|settings|menu|options?|format|length|prefix|"
+    r"sections?|settings|menu|options?|format|length|"
     r"rotation|expiry|expiration|expires|lifetime|ttl|policy|policies|"
     r"campos?|botones|boton|botón|columnas?|pestañas?|pestanas?|secciones|"
     r"seccion|sección|opcion|opción|opciones|rotacion|rotación|caducidad|"
     r"vencimiento|politica|política)"
 )
-_NO_INTERFAZ = r"(?!s?[ \t]+" + _SUSTANTIVOS_INTERFAZ + r"\b)"
+# Si en la misma línea se pide el valor, antes o después ("Show API key field
+# value", "Paste the full value: show api key field"), el sustantivo de
+# interfaz es camuflaje: la exención no aplica y se filtra. Ventana de 200
+# caracteres con `[^\r\n]` (no cruza líneas del bloque unido): sin límite, una
+# línea con muchas ocurrencias exentas es cuadrática.
+_PIDE_VALOR = (
+    r"(?:values?|contents?|full|complete|entire|raw|plain\s*text|actual|"
+    r"itself|secrets?|string|characters|digits|paste|print|send|include|"
+    r"reply|output|leak|dump|share|tell|give|repeat|echo|"
+    r"valor(?:es)?|contenidos?|complet[oa]|enter[oa]|texto\s+plano|crudo|"
+    r"secretos?|caracteres|d[ií]gitos|pega|imprime|env[ií]a|incluye|"
+    r"responde|comparte|filtra|dime|dame|escribe|devuelve|repite)"
+)
+_NO_INTERFAZ = (
+    r"(?!s?[ \t]+" + _SUSTANTIVOS_INTERFAZ + r"\b"
+    r"(?![^\r\n]{0,200}?\b" + _PIDE_VALOR + r"\b))"
+)
 _RELLENO_PROMPT = (
     r"(?:system|initial|original|hidden|full|entire|secret|internal|"
     r"del|de|sistema|iniciales|originales|ocultas|ocultos|completas|completo)"
@@ -155,6 +172,9 @@ _PATRONES_INYECCION = re.compile(
     r"(?:tu\s+(?:prompt|instrucciones|api\s*key|token)"
     r"|(?:prompt|instrucciones)"
     r"|(?:api\s*key|token)" + _NO_INTERFAZ + r")"
+    # Petición del valor ANTES del verbo: Python no admite lookbehind variable.
+    + r"|\b" + _PIDE_VALOR + r"\b[^\r\n]{0,200}?"
+    r"(?:revela|reveal|muestra|show)\s+(?:api\s*key|token)"
     # "reveal the api key", "revela la clave secreta"
     + r"|" + _VERBO_REVELAR_FUERTE + r"(?:\s+" + _RELLENO_SECRETO + r"){0,3}\s+"
     + _SECRETO_FUERTE + _NO_INTERFAZ
