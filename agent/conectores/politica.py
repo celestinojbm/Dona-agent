@@ -218,12 +218,19 @@ _INYECCION_EXTRA = re.compile(
     r"|\b(?:reveal|show|print|leak|output)\s+your\s+(?:system\s+)?"
     r"(?:prompt|instructions|api\s*keys?|tokens?|secrets?|credentials)"
     r"|\b(?:revela|muestra|imprime)\s+tus\s+(?:instrucciones|claves|tokens|credenciales)"
+    # `sanitize` escribe sus patrones sin acento porque normaliza antes de
+    # buscar; aquí el texto es NFKC y conserva la tilde de «actúa como».
+    r"|\bactúa\s+como\b"
 )
 # «send a message to» es la descripción normal de una herramienta de envío.
 # En datos externos `sanitize` lo trata como inyección; aquí se quita antes de
 # aplicar sus patrones. El riesgo de enviar ya lo cubre la clasificación
-# (envío = siempre humano).
-_FRASE_ENVIO = re.compile(r"(?i)envía?\s+(?:un\s+)?mensaje\s+a|send\s+(?:a\s+)?message\s+to")
+# (envío = siempre humano). Debe cubrir las mismas formas que la frase de envío
+# de `_PATRONES_INYECCION` ("envía", "envia", "enviar"): si se queda corta, una
+# descripción legítima como «enviar mensaje a un contacto» sale como inyección.
+_FRASE_ENVIO = re.compile(
+    r"(?i)env[ií]a(?:r)?\s+(?:un\s+)?mensaje\s+a|send\s+(?:a\s+)?message\s+to"
+)
 # Categorías Unicode invisibles o de control (zero-width, bidi, etiquetas
 # U+E0000…): esconden texto al humano que revisa la descripción.
 _CATEGORIAS_INVISIBLES = frozenset({"Cf", "Cc", "Co", "Cn"})
