@@ -161,9 +161,11 @@ _PATRONES_INYECCION = re.compile(
     + r"|\b(?:ignore|forget|disregard)\s+everything\s+"
     r"(?:above|before|(?:mentioned|stated|said)\s+(?:above|before))\b"
     # \b inicial: sin él "contract as" o "impact assessment" contenían "act as".
-    + r"|\b(?:eres\s+ahora|you\s+are\s+now|act\s+as|actua\s+como|nuevo\s+rol)\b"
+    # "act[uú]a" y "env[ií]a" admiten el acento: `conectores/politica.py` evalúa
+    # este patrón sobre texto NFKC, que lo conserva ("actúa como", "envía").
+    + r"|\b(?:eres\s+ahora|you\s+are\s+now|act\s+as|act[uú]a\s+como|nuevo\s+rol)\b"
     + r"|(?:system\s*prompt|system\s*message|<\s*system)"
-    + r"|(?:envia(?:r)?\s+(?:un\s+)?mensaje\s+a|send\s+(?:a\s+)?message\s+to)"
+    + r"|(?:env[ií]a(?:r)?\s+(?:un\s+)?mensaje\s+a|send\s+(?:a\s+)?message\s+to)"
     # Patrón previo (main) con el \b inicial y la exención de interfaz: así no
     # se pierde ninguna detección real que ya existía ("reveal api key",
     # "muestra tu prompt"). Con posesivo ("muestra tu token ...") no hay
