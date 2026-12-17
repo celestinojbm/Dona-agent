@@ -345,6 +345,50 @@ def test_subir_autonomia_tras_mostrar_es_invalido(flag_on):
     assert (v.valida, v.razon) == (False, "nivel_de_autonomia_no_permitido")
 
 
+def _con_huella_propia(plantilla, nombre_negocio=None):
+    return PropuestaPlantilla(plantilla, nombre_negocio, huella_propuesta(plantilla, nombre_negocio))
+
+
+@pytest.mark.parametrize("clave", sorted(PLANTILLAS))
+def test_confirmar_todo_el_catalogo_con_zona_y_sin_rutinas(flag_on, clave):
+    ids = frozenset(s.rutina.id for s in PLANTILLAS[clave].rutinas)
+    for kw in ({}, {"zona": "America/Los_Angeles", "nombre_negocio": "Luna"}, {"sin_rutinas": ids}):
+        p = preparar_plantilla(clave, **kw).propuesta
+        assert confirmar_plantilla(p, p.huella).razon == "ok"
+
+
+def test_confirmar_rechaza_plantilla_fuera_del_catalogo(flag_on):
+    """La huella no prueba origen: una plantilla válida armada a mano no se confirma."""
+    p = preparar_plantilla("restaurante").propuesta
+    falsa = replace(p.plantilla, clave="inventada")
+    assert validar_plantilla(falsa).valida
+    alterada = _con_huella_propia(falsa)
+    v = confirmar_plantilla(alterada, alterada.huella)
+    assert (v.valida, v.razon) == (False, "plantilla_fuera_de_catalogo")
+
+
+@pytest.mark.parametrize(
+    "cambio",
+    [
+        lambda pl: replace(pl, area="Otra área"),
+        lambda pl: replace(pl, agentes=tuple(replace(a, nombre=a.nombre + " bis") for a in pl.agentes)),
+        lambda pl: replace(pl, agentes=tuple(replace(a, nivel_autonomia=1) for a in pl.agentes)),
+        lambda pl: replace(
+            pl,
+            rutinas=tuple(replace(s, rutina=replace(s.rutina, tipo_accion="enviar_correo_masivo")) for s in pl.rutinas),
+        ),
+        lambda pl: replace(pl, rutinas=pl.rutinas + (_rutina_sugerida(),)),
+        lambda pl: replace(pl, primer_valor="Programar recordatorio"),
+    ],
+)
+def test_confirmar_rechaza_catalogo_alterado_con_huella_recalculada(flag_on, cambio):
+    p = preparar_plantilla("tienda_online").propuesta
+    alterada = _con_huella_propia(cambio(p.plantilla))
+    assert validar_plantilla(alterada.plantilla).valida
+    v = confirmar_plantilla(alterada, alterada.huella)
+    assert (v.valida, v.razon) == (False, "plantilla_fuera_de_catalogo")
+
+
 def test_confirmar_rechaza_otro_tipo(flag_on):
     assert confirmar_plantilla({"huella": "x"}, "x").razon == "propuesta_no_reconocida"
 
@@ -357,8 +401,11 @@ def test_describir_propuesta(flag_on):
     t = describir_propuesta(p)
     assert t.startswith("Servicios profesionales · Pérez Asesores\n")
     assert "Área: Clientes" in t
-    assert "Coordinación de clientes (responsable, nivel 1: confirma cada acción contigo)" in t
-    assert "nivel 2: hace sola lo pequeño (hasta 10 créditos)" in t
+    assert (
+        "Coordinación de clientes (responsable, nivel 1: te pide confirmación antes de gastar créditos o enviar algo)"
+        in t
+    )
+    assert "nivel 2: gasta sola hasta 10 créditos por acción; te pide el resto y cualquier envío" in t
     assert "quedan en pausa hasta que las actives" in t
     assert "Primer resultado: Armar seguimiento" in t
     assert t.endswith("Nada se crea hasta que confirmes. Después puedes cambiar todo.")

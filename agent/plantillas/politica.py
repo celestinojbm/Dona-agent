@@ -73,9 +73,12 @@ MAX_DESCRIPCION = 200
 # siendo chips de F12.
 CHIPS_PRIMER_VALOR = ("Armar seguimiento", "Redactar correo", "Programar recordatorio")
 
+# Copy alineado con F1 (`agent.autonomia.politica.evaluar_politica`): en
+# cualquier nivel, leer y preparar borradores no gasta ni envía y no pide
+# confirmación; los envíos siempre la piden. El nivel solo cambia el gasto.
 _DESCRIPCION_NIVEL = {
-    1: "confirma cada acción contigo",
-    2: "hace sola lo pequeño (hasta 10 créditos) y te pide el resto",
+    1: "te pide confirmación antes de gastar créditos o enviar algo",
+    2: "gasta sola hasta 10 créditos por acción; te pide el resto y cualquier envío",
 }
 
 _OK = Validacion(True, "ok")
@@ -398,6 +401,33 @@ def huella_propuesta(plantilla: Plantilla, nombre_negocio: str | None) -> str:
     return hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 
+def _derivar(base: Plantilla, zona, sin_rutinas) -> Plantilla:
+    """La plantilla del catálogo con la zona del usuario y sin las rutinas quitadas."""
+    rutinas = tuple(
+        replace(s, rutina=replace(s.rutina, disparador=replace(s.rutina.disparador, zona=zona)))
+        for s in base.rutinas
+        if s.rutina.id not in sin_rutinas
+    )
+    return replace(base, rutinas=rutinas)
+
+
+def _sale_del_catalogo(p: Plantilla) -> bool:
+    """¿`p` es exactamente lo que `preparar_plantilla` puede derivar del catálogo?
+
+    La huella solo prueba que la propuesta no cambió desde que se calculó, no
+    quién la calculó: cualquiera que arme una `Plantilla` válida puede
+    calcularle su huella. Esto cierra el catálogo también en la confirmación.
+    """
+    base = PLANTILLAS.get(p.clave)
+    if base is None:
+        return False
+    ids = {s.rutina.id for s in p.rutinas}
+    quitadas = frozenset(s.rutina.id for s in base.rutinas if s.rutina.id not in ids)
+    # La zona solo vive en las rutinas; sin rutinas no influye.
+    zona = p.rutinas[0].rutina.disparador.zona if p.rutinas else ZONA_DEFECTO
+    return _derivar(base, zona, quitadas) == p
+
+
 def preparar_plantilla(
     clave,
     *,
@@ -429,12 +459,7 @@ def preparar_plantilla(
     if not set(sin_rutinas) <= ids:
         return ResultadoPreparacion(False, "rutina_desconocida")
 
-    rutinas = tuple(
-        replace(s, rutina=replace(s.rutina, disparador=replace(s.rutina.disparador, zona=zona)))
-        for s in base.rutinas
-        if s.rutina.id not in sin_rutinas
-    )
-    plantilla = replace(base, rutinas=rutinas)
+    plantilla = _derivar(base, zona, sin_rutinas)
     # Revalida con la zona del usuario: una zona inválida invalida la rutina.
     v = validar_plantilla(plantilla)
     if not v.valida:
@@ -450,9 +475,9 @@ def confirmar_plantilla(propuesta, huella_confirmada) -> Validacion:
     """¿Se puede aplicar esta propuesta? Solo decide; no crea nada.
 
     La huella que manda la app debe ser la de la propuesta que se mostró, y
-    la propuesta debe seguir siendo válida y coincidir con su huella. Si
-    alguien cambia un agente, un nivel o una rutina después de mostrarla, la
-    confirmación no vale y hay que preparar de nuevo.
+    la propuesta debe seguir siendo válida, coincidir con su huella y salir
+    tal cual del catálogo. Si alguien cambia un agente, un nivel o una rutina
+    después de mostrarla, la confirmación no vale y hay que preparar de nuevo.
     """
     if not plantillas_habilitadas():
         return Validacion(False, "flag_apagado")
@@ -464,6 +489,8 @@ def confirmar_plantilla(propuesta, huella_confirmada) -> Validacion:
     calculada = huella_propuesta(propuesta.plantilla, propuesta.nombre_negocio)
     if not isinstance(huella_confirmada, str) or calculada != propuesta.huella or calculada != huella_confirmada:
         return Validacion(False, "huella_no_coincide")
+    if not _sale_del_catalogo(propuesta.plantilla):
+        return Validacion(False, "plantilla_fuera_de_catalogo")
     return _OK
 
 
