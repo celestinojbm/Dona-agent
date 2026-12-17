@@ -389,6 +389,19 @@ def test_confirmar_rechaza_catalogo_alterado_con_huella_recalculada(flag_on, cam
     assert (v.valida, v.razon) == (False, "plantilla_fuera_de_catalogo")
 
 
+@pytest.mark.parametrize("nombre", [b"Luna", 123, "", "Luna\x07", "x" * 61, " Luna", "Salón  Luna"])
+def test_confirmar_rechaza_nombre_negocio_invalido(flag_on, nombre):
+    """Con la huella recalculada o sin poder calcularla: rechaza, nunca lanza."""
+    p = preparar_plantilla("restaurante").propuesta
+    alterada = replace(p, nombre_negocio=nombre)
+    try:
+        alterada = replace(alterada, huella=huella_propuesta(alterada.plantilla, nombre))
+    except TypeError:
+        pass
+    v = confirmar_plantilla(alterada, alterada.huella)
+    assert (v.valida, v.razon) == (False, "nombre_negocio_invalido")
+
+
 def test_confirmar_rechaza_otro_tipo(flag_on):
     assert confirmar_plantilla({"huella": "x"}, "x").razon == "propuesta_no_reconocida"
 

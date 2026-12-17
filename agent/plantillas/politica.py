@@ -401,6 +401,13 @@ def huella_propuesta(plantilla: Plantilla, nombre_negocio: str | None) -> str:
     return hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 
+def _nombre_negocio_normalizado(nombre) -> bool:
+    """None, o texto válido tal como lo deja `preparar_plantilla`."""
+    if nombre is None:
+        return True
+    return isinstance(nombre, str) and _texto_valido(nombre) and " ".join(nombre.split()) == nombre
+
+
 def _derivar(base: Plantilla, zona, sin_rutinas) -> Plantilla:
     """La plantilla del catálogo con la zona del usuario y sin las rutinas quitadas."""
     rutinas = tuple(
@@ -486,6 +493,9 @@ def confirmar_plantilla(propuesta, huella_confirmada) -> Validacion:
     v = validar_plantilla(propuesta.plantilla)
     if not v.valida:
         return v
+    # Antes de la huella: un nombre que no es texto haría fallar json.dumps.
+    if not _nombre_negocio_normalizado(propuesta.nombre_negocio):
+        return Validacion(False, "nombre_negocio_invalido")
     calculada = huella_propuesta(propuesta.plantilla, propuesta.nombre_negocio)
     if not isinstance(huella_confirmada, str) or calculada != propuesta.huella or calculada != huella_confirmada:
         return Validacion(False, "huella_no_coincide")
