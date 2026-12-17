@@ -2,8 +2,9 @@ name: Zona roja (human-reviewed)
 
 # Gate de la zona ROJA (docs/ops/zonificacion-autonomia.md, secciones 3 y 5.1).
 # Falla si la PR, sin una etiqueta 'human-reviewed' vigente:
-#   1. modifica un archivo ROJO de la §3 (incluido el nombre anterior en un
-#      renombre);
+#   1. modifica un archivo ROJO de la §3, o uno bajo un directorio ROJO
+#      (entrada terminada en '/'), incluido el nombre anterior en un
+#      renombre;
 #   2. modifica un workflow de CI (§2 y §5.1: editar `.github/workflows/*`
 #      debilita el propio gate). Excepción: agent-runs-validation.yml (verde);
 #   3. borra, renombra o quita líneas con asserts en los tests protegidos de la
@@ -90,11 +91,19 @@ jobs:
           agent/providers/meta.py
           agent/providers/base.py
           agent/legal_pages.py
+          agent/sanitize.py
+          agent/plantillas/
           .github/workflows/zona-roja.yml
           docs/ops/zonificacion-autonomia.md
           EOF
           # El heredoc conserva la indentación del YAML: se recorta.
           sed -i 's/^[[:space:]]*//' rojos.txt
+
+          # Una entrada que termina en '/' es un directorio: cubre todo archivo
+          # bajo esa ruta (prefijo literal, anclado al inicio). El resto se
+          # compara como ruta completa.
+          grep -v '/$' rojos.txt > rojos_exactos.txt || true
+          grep '/$' rojos.txt > rojos_dirs.txt || true
 
           # Tests protegidos de la §5.1 (borrarlos o quitarles asserts es ROJO;
           # añadir cobertura sigue siendo verde).
@@ -104,8 +113,11 @@ jobs:
           gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | tojson' > archivos.jsonl
           jq -r '.filename, (.previous_filename // empty)' archivos.jsonl | sort -u > cambiados.txt
 
-          # 1. Comparación literal de rutas completas.
-          grep -F -x -f rojos.txt cambiados.txt > tocados.txt || true
+          # 1. Comparación literal de rutas completas y de prefijos de directorio.
+          grep -F -x -f rojos_exactos.txt cambiados.txt > tocados.txt || true
+          awk 'NR == FNR { dirs[++n] = $0; next }
+               { for (i = 1; i <= n; i++) if (index($0, dirs[i]) == 1) { print; next } }' \
+            rojos_dirs.txt cambiados.txt >> tocados.txt
 
           # 2. Workflows de CI (excepto el auxiliar verde de la §2).
           grep -E '^\.github/workflows/' cambiados.txt \
