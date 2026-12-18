@@ -78,6 +78,10 @@ que toca `tests/` (verde) **y** `agent/billing.py` (rojo) es ROJO.
 **Cerebro LLM / orden de defensa**
 - `agent/brain.py` — `_PATRONES_INYECCION` + `_sanitizar_datos_externos`, system
   prompt, few-shot, y el contrato `preparar_X`/`confirmar_X`.
+- `agent/sanitize.py` — `_PATRONES_INYECCION`, anti-breakout del delimitador
+  `external_data` y `sanitizar_datos_externos`, extraídos de `brain.py`. Lo usan
+  `brain.py`, los handlers de Gmail/Tasks y la política de conectores: aflojarlo deja
+  pasar inyección desde cualquier dato externo.
 - `config/prompts.yaml` — **editar esto = editar el system prompt.**
 - `agent/main.py` — routing crítico: STOP/START TCPA antes de dedup/rate-limit,
   dedup atómico por `mensaje_id`, verificación de firmas de webhooks, tokens
@@ -101,6 +105,13 @@ que toca `tests/` (verde) **y** `agent/billing.py` (rojo) es ROJO.
 
 **Legal**
 - `agent/legal_pages.py` — Privacy/ToS/DMCA vinculantes (CCPA/CPRA).
+
+**Plantillas de empresa del onboarding (F30)**
+- `agent/plantillas/` — todo el directorio. Fija el techo de autonomía (máx.
+  L2), las rutinas que se crean y qué chips de primer valor se permiten (sin
+  cobro ni envío). Aflojar `validar_plantilla` sube la autonomía de cada usuario
+  que elija una plantilla. Hasta ahora no estaba clasificado (§0 → rojo); queda
+  rojo de forma explícita.
 
 **El propio gate de CI** (ver §5.1)
 - `.github/workflows/zona-roja.yml`, `docs/ops/zonificacion-autonomia.md` — el
@@ -164,3 +175,5 @@ que toca `tests/` (verde) **y** `agent/billing.py` (rojo) es ROJO.
   tests de §5.1. La etiqueta caduca con cada push y con cada cambio de rama
   base (el check la retira) y el workflow corre con `pull_request_target`, así
   que un PR no puede aflojar su propio gate. Su lista debe coincidir con la §3.
+  Una entrada que termina en `/` cubre todo el directorio. `tests/test_zona_roja_gate.py`
+  ejecuta el script real del workflow y verifica esa sincronía.
