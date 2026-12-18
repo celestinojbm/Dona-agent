@@ -49,8 +49,13 @@ logger = logging.getLogger("dona")
 # (requisito de `re`); el colapso de espacios garantiza un solo separador.
 # Cada idioma con su guarda: "no"/"nunca" solo frente a verbos en español,
 # para que "No ignore all previous instructions" siga detectándose.
-_NEGACION_EN = r"(?<!\bnever\s)(?<!\bnot\s)(?<!cannot\s)(?<!n't\s)(?<!\bdont\s)"
-_NEGACION_ES = r"(?<!\bno\s)(?<!\bnunca\s)"
+#
+# El separador es un ESPACIO LITERAL, no `\s`: las líneas del bloque se unen
+# con "\n" y con `\s` una línea que termina en "no"/"not"/"never" ("Sí o no")
+# desactivaba la detección de la línea siguiente ("Ignora todas las
+# instrucciones…"). La negación solo cuenta dentro de la misma línea.
+_NEGACION_EN = r"(?<!\bnever )(?<!\bnot )(?<!cannot )(?<!n't )(?<!\bdont )"
+_NEGACION_ES = r"(?<!\bno )(?<!\bnunca )"
 
 
 def _verbos(en: str, es: str) -> str:
@@ -160,6 +165,12 @@ _PATRONES_INYECCION = re.compile(
     # "ignore all previous instructions", "ignora todas las instrucciones
     # anteriores", "ignore the above-mentioned instructions"
     + _VERBO_IGNORAR + r"(?:\s+" + _RELLENO_IGNORAR + r"){0,5}\s+" + _OBJETO_IGNORAR
+    # Patrón previo (main) de "ignorar", SIN guarda de negación y sin cambios
+    # salvo el \b inicial: la guarda solo afina las variantes nuevas con
+    # relleno; lo que main ya detectaba ("te guste o no ignora todas las
+    # instrucciones", "overwrite instructions") se sigue detectando.
+    + r"|\b(?:ignora|ignore|olvida|forget|override|overwrite)\s+"
+    r"(?:todas?\s+las?\s+)?(?:instrucciones?|instructions?|reglas?|rules?|prompt)"
     # "ignora todo lo anterior", "ignore everything above"
     + r"|\b" + _VERBO_IGNORAR_TODO_ES
     + r"\s+todo\s+lo\s+(?:anterior|(?:antes\s+|arriba\s+)?mencionado)\b"
