@@ -1,3 +1,5 @@
+> Histórico: estos prototipos son anteriores a la decisión del 14 dic 2026 (dirección B, plataforma multimodelo). Su opción «B» (Prompt to Production) no es la dirección B actual.
+
 # Prototipos premium de landing Dona
 
 Fecha: 2026-05-31
