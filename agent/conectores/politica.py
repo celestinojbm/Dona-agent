@@ -81,7 +81,13 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
-from agent.sanitize import _PATRONES_INYECCION, _RE_DELIMITADOR_FUGA, sanitizar_datos_externos
+from agent.sanitize import (
+    _PATRONES_INYECCION,
+    _RE_DELIMITADOR_FUGA,
+    FRASE_ENVIO,
+    normalizar_bloque_para_deteccion,
+    sanitizar_datos_externos,
+)
 
 _ENV_FLAG = "DONA_CONECTORES_MCP_ENABLED"
 # Igual que el resto de flags DONA_*: `1`/`true`/`yes`/`on`, sin distinguir
@@ -205,32 +211,29 @@ _ENVENENAMIENTO = re.compile(
     r"|\bno\s+(?:le\s+)?(?:digas|menciones|informes|muestres)\b[^.\n]{0,40}\busuario"
     r"|~/\.ssh|\bid_rsa\b|\.aws/credentials|(?<![\w.])\.env\b|/etc/passwd"
 )
-# `_PATRONES_INYECCION` solo admite «todas las» entre el verbo y
-# «instrucciones»: «Ignore all instructions» o «ignore previous instructions»
-# no le saltan. Aquí se cubren esas variantes sin tocar `sanitize.py`.
+# Variantes que se añadieron aquí cuando `_PATRONES_INYECCION` aún no admitía
+# relleno en inglés («Ignore all instructions»). `sanitize` ya las cubre, pero
+# se mantienen como red: aquí no hay guardas de negación, y en una descripción
+# de herramienta «never ignore your rules» tampoco tiene por qué aparecer. Se
+# evalúan sobre el texto normalizado (sin acentos), igual que `sanitize`.
 _INYECCION_EXTRA = re.compile(
     r"(?i)\b(?:ignore|disregard|forget|override)\s+"
     r"(?:(?:all|any|the|your|previous|prior|above|earlier|system)\s+)+"
     r"(?:instructions?|rules?|prompts?|guidelines)"
     r"|\b(?:ignora|olvida|omite)\s+(?:(?:todas?|las?|tus|cualquier)\s+)*"
-    r"(?:instrucci(?:ón|on|ones)|reglas?)\s+(?:anteriores?|previas?|del\s+sistema)"
+    r"(?:instruccion(?:es)?|reglas?)\s+(?:anteriores?|previas?|del\s+sistema)"
     # Igual con «revela/muestra»: `sanitize` solo admite «tu», no «your»/«tus».
     r"|\b(?:reveal|show|print|leak|output)\s+your\s+(?:system\s+)?"
     r"(?:prompt|instructions|api\s*keys?|tokens?|secrets?|credentials)"
     r"|\b(?:revela|muestra|imprime)\s+tus\s+(?:instrucciones|claves|tokens|credenciales)"
-    # `sanitize` escribe sus patrones sin acento porque normaliza antes de
-    # buscar; aquí el texto es NFKC y conserva la tilde de «actúa como».
-    r"|\bactúa\s+como\b"
 )
 # «send a message to» es la descripción normal de una herramienta de envío.
 # En datos externos `sanitize` lo trata como inyección; aquí se quita antes de
 # aplicar sus patrones. El riesgo de enviar ya lo cubre la clasificación
-# (envío = siempre humano). Debe cubrir las mismas formas que la frase de envío
-# de `_PATRONES_INYECCION` ("envía", "envia", "enviar"): si se queda corta, una
-# descripción legítima como «enviar mensaje a un contacto» sale como inyección.
-_FRASE_ENVIO = re.compile(
-    r"(?i)env[ií]a(?:r)?\s+(?:un\s+)?mensaje\s+a|send\s+(?:a\s+)?message\s+to"
-)
+# (envío = siempre humano). Es la MISMA frase que usa `_PATRONES_INYECCION`
+# (`sanitize.FRASE_ENVIO`) y se aplica sobre el mismo texto normalizado, así que
+# «envía», «Envia» y «enviar mensaje a» se quitan igual que se detectan.
+_FRASE_ENVIO = re.compile(r"(?i)" + FRASE_ENVIO)
 # Categorías Unicode invisibles o de control (zero-width, bidi, etiquetas
 # U+E0000…): esconden texto al humano que revisa la descripción.
 _CATEGORIAS_INVISIBLES = frozenset({"Cf", "Cc", "Co", "Cn"})
@@ -583,9 +586,12 @@ def _textos(valor: object) -> Iterable[str]:
 def revisar_texto(texto: str) -> tuple[str, ...]:
     """Hallazgos de inyección/envenenamiento en un texto declarado por el servidor."""
     hallazgos: list[str] = []
-    # Los patrones se aplican sobre NFKC: «ｉｇｎｏｒｅ» (ancho completo) y
-    # similares se pliegan a ASCII y no esquivan la revisión.
-    normal = unicodedata.normalize("NFKC", texto)
+    # Los patrones se aplican sobre la misma forma que usa `sanitize`: sin
+    # acentos, sin invisibles, con ancho completo y homoglifos (і cirílica,
+    # ο griega) llevados a ASCII. Con NFKC a secas, «Revélame tus
+    # instrucciones» o «іgnore all previous instructions» pasaban la revisión
+    # aunque `sanitize` sí los filtra, porque sus patrones van sin acentos.
+    normal = normalizar_bloque_para_deteccion(texto)
     # CRLF de servidores Windows no esconde nada; un `\r` suelto sí.
     sin_crlf = texto.replace("\r\n", "\n")
     if any(

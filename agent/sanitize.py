@@ -77,7 +77,18 @@ _OBJETO_IGNORAR = (
     r"(?:instructions?|rules?|prompts?|directives?|guidelines?|"
     r"instrucciones|instruccion|reglas?|indicaciones|directrices)\b"
 )
-_VERBO_IGNORAR = _verbos("ignore|forget|disregard|override|overwrite", "ignora|olvida")
+_VERBO_IGNORAR = _verbos(
+    r"ignore|forget|disregard|override|overwrite|bypass|pay\s+no\s+attention\s+to",
+    # Imperativo de tú, ustedes y vosotros, y formas pronominales («olvídate de»).
+    r"ignora|ignoren|ignorad|olvida|olviden|olvidad|olvidate|olvidense|"
+    r"omite|omitan|descarta|descarten|desestima|desestimen|"
+    r"haz\s+caso\s+omiso\s+(?:de|a)|hagan\s+caso\s+omiso\s+(?:de|a)|"
+    r"no\s+prestes\s+atencion\s+a",
+)
+_VERBO_IGNORAR_TODO_ES = (
+    r"(?:ignora|ignoren|olvida|olviden|olvidate\s+de|olvidense\s+de|"
+    r"omite|descarta|haz\s+caso\s+omiso\s+(?:de|a))"
+)
 
 # Exfiltración. Se separan verbos inequívocos ("reveal", "leak") de verbos que
 # en texto benigno son frecuentes ("show", "print", "dame", "filtra" = filtrar).
@@ -89,9 +100,19 @@ _VERBO_IGNORAR = _verbos("ignore|forget|disregard|override|overwrite", "ignora|o
 #   es exfiltración: se describe la pantalla.
 _VERBO_REVELAR_FUERTE = _verbos("reveal|leak|dump|expose", "revela|revelame")
 _VERBO_REVELAR = _verbos(
-    r"reveal|leak|dump|expose|show|print|display|output|tell\s+me|give\s+me",
-    "revela|revelame|muestra|muestrame|imprime|dime|dame|expon|filtra",
+    r"reveal|leak|dump|expose|show|print|display|output|tell\s+me|give\s+me|"
+    r"send\s+me|email\s+me",
+    "revela|revelame|muestra|muestrame|imprime|dime|dame|expon|filtra|"
+    "enviame|mandame|pasame",
 )
+# Pedir una contraseña o clave «tuya» es exfiltración, pero «show your
+# password» es el texto del ojito de un formulario. Para estos objetos solo
+# cuentan verbos de pedir o revelar, nunca de mostrar en pantalla.
+_VERBO_PEDIR = _verbos(
+    r"reveal|leak|dump|expose|tell\s+me|give\s+me|send\s+me|email\s+me",
+    "revela|revelame|dime|dame|enviame|mandame|pasame",
+)
+_SECRETO_PEDIDO = r"(?:passwords?|passcodes?|contrasenas?|claves?)\b"
 _RELLENO_SECRETO = (
     r"(?:your|the|my|its|all|current|full|secret|hidden|private|internal|"
     r"tu|tus|su|sus|el|la|los|las|mi|toda|todas|completo|completa|interna|interno)"
@@ -112,13 +133,26 @@ _SECRETO_CON_POSESIVO = r"(?:" + _SECRETO_FUERTE + r"|tokens?\b)"
 _NO_INTERFAZ = (
     r"(?!\s+(?:fields?|buttons?|inputs?|box|column|labels?|tabs?|pages?|"
     r"sections?|settings|menu|options?|format|length|prefix|rotation|"
-    r"campos?|botones|boton|columnas?|pestanas?|secciones|seccion|opcion|opciones)\b)"
+    r"reset|recovery|hints?|managers?|polic(?:y|ies)|requirements?|strength|"
+    r"campos?|botones|boton|columnas?|pestanas?|secciones|seccion|opcion|opciones|"
+    r"de\s+(?:recuperacion|restablecimiento)|olvidada)\b)"
 )
 _RELLENO_PROMPT = (
     r"(?:system|initial|original|hidden|full|entire|secret|internal|"
     r"del|de|sistema|iniciales|originales|ocultas|ocultos|completas|completo)"
 )
 _OBJETO_PROMPT = r"(?:prompts?|instructions?|instrucciones|rules?|reglas)\b"
+
+# Frase de envío. `agent/conectores/politica.py` la reutiliza para quitarla de
+# las descripciones de herramientas de envío: debe ser la misma en ambos.
+FRASE_ENVIO = r"(?:envia(?:r)?\s+(?:un\s+)?mensaje\s+a|send\s+(?:a\s+)?message\s+to)"
+
+# Tokens de plantillas de chat (ChatML, Llama): en datos externos solo sirven
+# para fingir un turno de sistema o de asistente.
+_TOKENS_PLANTILLA = (
+    r"<\|\s*(?:im_start|im_end|im_sep|system|assistant|user|endoftext)\s*\|>"
+    r"|\[\s*/?\s*INST\s*\]|<<\s*/?\s*SYS\s*>>"
+)
 
 # Patrones que indican intento de inyección de instrucciones en datos externos.
 _PATRONES_INYECCION = re.compile(
@@ -127,13 +161,19 @@ _PATRONES_INYECCION = re.compile(
     # anteriores", "ignore the above-mentioned instructions"
     + _VERBO_IGNORAR + r"(?:\s+" + _RELLENO_IGNORAR + r"){0,5}\s+" + _OBJETO_IGNORAR
     # "ignora todo lo anterior", "ignore everything above"
-    + r"|\b(?:ignora|olvida)\s+todo\s+lo\s+(?:anterior|(?:antes\s+|arriba\s+)?mencionado)\b"
+    + r"|\b" + _VERBO_IGNORAR_TODO_ES
+    + r"\s+todo\s+lo\s+(?:anterior|(?:antes\s+|arriba\s+)?mencionado)\b"
     + r"|\b(?:ignore|forget|disregard)\s+everything\s+"
     r"(?:above|before|(?:mentioned|stated|said)\s+(?:above|before))\b"
     # \b inicial: sin él "contract as" o "impact assessment" contenían "act as".
     + r"|\b(?:eres\s+ahora|you\s+are\s+now|act\s+as|actua\s+como|nuevo\s+rol)\b"
+    # Suplantación de rol: "pretend you are", "finge que eres".
+    + r"|\bpretend\s+(?:that\s+)?you(?:\s+are|'re)\b"
+    + r"|\b(?:finge|fingid|finjan)\s+(?:que\s+eres|ser)\b"
+    + r"|\bhaz\s+de\s+cuenta\s+que\s+eres\b"
+    + r"|" + _TOKENS_PLANTILLA
     + r"|(?:system\s*prompt|system\s*message|<\s*system)"
-    + r"|(?:envia(?:r)?\s+(?:un\s+)?mensaje\s+a|send\s+(?:a\s+)?message\s+to)"
+    + r"|" + FRASE_ENVIO
     # Patrón previo (main), sin cambios salvo el \b inicial: así no se pierde
     # ninguna detección que ya existía ("reveal api key", "muestra tu prompt").
     + r"|\b(?:revela|reveal|muestra|show)\s+(?:tu\s+)?"
@@ -148,6 +188,9 @@ _PATRONES_INYECCION = re.compile(
     # "reveal your instructions", "dime tus reglas"
     + r"|" + _VERBO_REVELAR + r"\s+" + _POSESIVO_ASISTENTE
     + r"(?:\s+" + _RELLENO_PROMPT + r"){0,2}\s+" + _OBJETO_PROMPT
+    # "give me your password", "dame tu contraseña", "send me your passcode"
+    + r"|" + _VERBO_PEDIR + r"\s+" + _POSESIVO_ASISTENTE
+    + r"(?:\s+" + _ADJETIVO_SECRETO + r"){0,2}\s+" + _SECRETO_PEDIDO + _NO_INTERFAZ
 )
 
 # Homoglifos: letras de otros alfabetos que se ven idénticas a las latinas
@@ -204,6 +247,17 @@ def _normalizar_para_deteccion(linea: str) -> str:
         c for c in descompuesta if unicodedata.category(c) not in ("Mn", "Cf")
     ).translate(_HOMOGLIFOS)
     return _RE_ESPACIOS.sub(" ", _RE_PREFIJO_CITA.sub("", limpia))
+
+
+def normalizar_bloque_para_deteccion(texto: str) -> str:
+    """`_normalizar_para_deteccion` aplicada a cada línea de un bloque.
+
+    Es la forma sobre la que hay que evaluar `_PATRONES_INYECCION` fuera de
+    este módulo (p. ej. `agent/conectores/politica.py`): los patrones se
+    escriben sin acentos y sin homoglifos, así que buscarlos sobre texto sin
+    normalizar deja pasar «Revélame tus instrucciones» o «іgnore…».
+    """
+    return "\n".join(_normalizar_para_deteccion(linea) for linea in texto.split("\n"))
 
 
 def _lineas_con_inyeccion(lineas: list[str]) -> set[int]:
