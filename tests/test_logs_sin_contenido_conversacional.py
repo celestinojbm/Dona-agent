@@ -73,7 +73,13 @@ _RAICES_CONTENIDO = frozenset(
 )
 
 # Nombres propios del código actual que llevan contenido sin una raíz clara.
-_NOMBRES_CONTENIDO = frozenset({"resp_biz", "_ultimo_msg_usuario"})
+# `msg` y `consulta` van por nombre exacto, no como raíz: `msg` es el mensaje
+# entrante completo (payload de Whapi), pero `_e_msg` es una excepción.
+_NOMBRES_CONTENIDO = frozenset({"resp_biz", "_ultimo_msg_usuario", "msg", "consulta"})
+
+# Métodos que, llamados sobre un objeto con contenido, solo devuelven su forma:
+# `list(body.keys())` loguea los nombres de campo, no el contenido.
+_METODOS_METADATO = frozenset({"keys"})
 
 # Tokens que convierten el nombre en metadato (id, conteo, tipo…), estén donde
 # estén: `mensaje_id`, `tipo_contenido`, `n_mensajes`.
@@ -83,6 +89,7 @@ _TOKENS_METADATO = frozenset(
         "ids",
         "len",
         "largo",
+        "longitud",
         "count",
         "total",
         "hoy",
@@ -193,14 +200,25 @@ def detectar_fugas(fuente: str, ruta: str) -> list[tuple[str, str, str]]:
                     continue
                 padre = padres.get(nodo)
                 # `msg.texto`: lo que se loguea es `.texto`; `msg` es solo la
-                # base. Pero en `body.decode(...)` sí se loguea `body`.
-                if (
-                    isinstance(padre, ast.Attribute)
-                    and padre.value is nodo
-                    and not (
-                        isinstance(padres.get(padre), ast.Call) and padres[padre].func is padre
+                # base. Pero en `body.decode(...)` sí se loguea `body`, salvo
+                # que el método solo devuelva la forma (`body.keys()`).
+                if isinstance(padre, ast.Attribute) and padre.value is nodo:
+                    es_metodo = isinstance(padres.get(padre), ast.Call) and (
+                        padres[padre].func is padre
                     )
-                ):
+                    if not es_metodo or padre.attr in _METODOS_METADATO:
+                        continue
+                # `getattr(msg, "telefono", "?")`: igual que `msg.telefono`, lo
+                # que se loguea es el atributo nombrado, no `msg`.
+                if _es_base_de_getattr(nodo, padre):
+                    atributo = padre.args[1]
+                    if (
+                        isinstance(atributo, ast.Constant)
+                        and isinstance(atributo.value, str)
+                        and _es_contenido(atributo.value)
+                        and not _bajo_envoltura_segura(padre, arg, padres)
+                    ):
+                        fugas.append((ruta, funcion, ast.unparse(padre)))
                     continue
                 if not _es_contenido(_nombre(nodo)):
                     continue
@@ -208,6 +226,15 @@ def detectar_fugas(fuente: str, ruta: str) -> list[tuple[str, str, str]]:
                     continue
                 fugas.append((ruta, funcion, ast.unparse(nodo)))
     return fugas
+
+
+def _es_base_de_getattr(nodo: ast.AST, padre: ast.AST | None) -> bool:
+    return (
+        isinstance(padre, ast.Call)
+        and _nombre(padre.func) == "getattr"
+        and len(padre.args) >= 2
+        and padre.args[0] is nodo
+    )
 
 
 def _bajo_envoltura_segura(nodo: ast.AST, tope: ast.AST, padres: dict[ast.AST, ast.AST]) -> bool:
@@ -244,12 +271,14 @@ _DEUDA_CONOCIDA: dict[tuple[str, str, str], int] = {
     ("agent/main.py", "procesar_webhook", "respuesta_onboarding"): 1,
     ("agent/main.py", "procesar_webhook", "texto_imagen"): 1,
     ("agent/main.py", "procesar_webhook", "texto_transcrito"): 1,
-    ("agent/providers/whapi.py", "ProveedorWhapi.parsear_webhook", "body"): 1,
+    # Payload completo de cada nota de voz: nombre del remitente y link al audio.
+    ("agent/providers/whapi.py", "ProveedorWhapi.parsear_webhook", "msg"): 1,
     ("agent/transcriber.py", "_transcribir_con_groq", "texto"): 1,
     ("agent/transcriber.py", "_transcribir_con_openai", "texto"): 1,
     ("agent/vision.py", "analizar_imagen_con_claude", "texto"): 1,
     # Herramientas del brain y datos de negocio del usuario.
     ("agent/brain.py", "_manejar_tool_use", "_ultimo_msg_usuario"): 1,
+    ("agent/brain.py", "_manejar_tool_use", "consulta"): 1,
     ("agent/brain.py", "_manejar_tool_use", "descripcion"): 1,
     ("agent/brain.py", "_manejar_tool_use", "titulo"): 2,
     ("agent/business/contenido.py", "generar_contenido", "tema"): 1,
@@ -259,6 +288,7 @@ _DEUDA_CONOCIDA: dict[tuple[str, str, str], int] = {
     ("agent/business/pedidos.py", "crear_pedido", "descripcion"): 1,
     ("agent/google_calendar.py", "crear_evento", "titulo"): 1,
     ("agent/google_tasks.py", "crear_tarea", "titulo"): 1,
+    ("agent/tool_handlers/gmail.py", "handle_buscar_correos", "consulta"): 1,
     ("agent/vector_memory.py", "guardar_en_memoria_vectorial", "texto"): 1,
     # Creativos: idea y prompt del usuario.
     ("agent/creativos/imagen.py", "ajustar_imagen", "nueva_idea"): 1,
@@ -337,6 +367,9 @@ def _fugas(fuente: str) -> list[str]:
         ('logging.getLogger("x").info(f"{idea}")', ["idea"]),
         ('self._logger.info(f"{contenido}")', ["contenido"]),
         ('logger.info(f"{resp_biz}")', ["resp_biz"]),
+        ('logger.info(f"AUDIO MSG completo: {msg}")', ["msg"]),
+        ('logger.info(f"Búsqueda: {consulta!r}")', ["consulta"]),
+        ("logger.info(f\"{getattr(msg, 'texto', '')}\")", ["getattr(msg, 'texto', '')"]),
     ],
 )
 def test_detecta_contenido_en_logs_info_o_mas(fuente, esperado):
@@ -356,6 +389,11 @@ def test_detecta_contenido_en_logs_info_o_mas(fuente, esperado):
         'logger.info(f"sha={hashlib.sha256(texto.encode()).hexdigest()}")',
         # Teléfono y otros atributos de un objeto con contenido.
         'logger.info(f"de {msg.telefono} ({msg.tipo})")',
+        "logger.error(f\"de {getattr(msg, 'telefono', '?')}: {_e_msg}\")",
+        "logger.info(f\"{len(getattr(msg, 'texto', ''))} chars\")",
+        # Solo la forma: nombres de campo y longitudes.
+        'logger.warning(f"Formato desconocido: {list(body.keys())}")',
+        'logger.info(f"{longitud_mensaje} chars")',
         # Cuerpo de error HTTP de un proveedor: fuera de alcance.
         'logger.error(f"Google {resp.status_code}: {resp.text[:200]}")',
         # DEBUG no se emite en producción salvo LOG_LEVEL=DEBUG.
