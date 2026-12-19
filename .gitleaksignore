@@ -4,10 +4,18 @@
 # hallazgo en ese commit y nada más: un secreto nuevo en otro commit o línea
 # sigue fallando. No usar patrones amplios. Clasificación y motivo de cada
 # entrada: docs/transition/dona-app-first/EVIDENCIA.md (gitleaks).
+# El escaneo semanal (schedule) recorre TODAS las ramas del remoto con este
+# archivo de main: un fixture publicado en una rama abierta necesita su huella aquí.
 
 # Contraseña de FORMATO ("dona-" + 12 hex) en el test de authorize en pausa;
 # reemplazada por un valor construido en ejecución en 231844f.
 92d0b22b87490af6e680600764f8858dc4ac24ea:landing/lib/auth-pausa.test.ts:generic-api-key:43
+
+# Login de preview: el commit ff6faf0 metió dos fixtures de test (password
+# "dona-" + 12 hex y un customer id ficticio junto a passwordOwnerCustomerId).
+# 20eff78 ya los arma en ejecución. Estas huellas cubren solo ese commit.
+ff6faf051d41f049a5423bc561e64ab4a21f70fc:landing/lib/auth-preview.test.ts:generic-api-key:43
+ff6faf051d41f049a5423bc561e64ab4a21f70fc:landing/lib/auth-preview.test.ts:generic-api-key:62
 
 # ── Históricos de main (escaneo semanal de Security). Revisados uno a uno:
 # todos son fixtures de test con valores inventados, nunca credenciales.
