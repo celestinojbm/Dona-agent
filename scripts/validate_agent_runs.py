@@ -36,6 +36,12 @@ CAMPOS_REQUERIDOS_RUN = {
 LEDGERS_MINIMOS = ("run-ledger.md", "cost-ledger.md", "tool-ledger.md")
 RIESGOS_VALIDOS = {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
 ESTADOS_VALIDOS = {"merged", "open", "draft", "blocked", "cancelled", "completed"}
+# Convención de carpetas del README de agent-runs: YYYY-MM-DD-<tipo>-<slug>,
+# solo minúsculas, dígitos y guiones. Además de ordenar, impide que un run_id
+# con "/", ".." o ruta absoluta apunte fuera de docs/ops/agent-runs: ahí el
+# validador buscaría los ledgers en otra carpeta y el escaneo de secretos
+# (que solo recorre las subcarpetas directas) no los vería.
+PATRON_RUN_ID = re.compile(r"\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*")
 PATRONES_SECRET = {
     "possible_github_token": re.compile(r"gh[pousr]_[A-Za-z0-9_]{20,}"),
     "private_key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
@@ -100,7 +106,9 @@ def _validar_run(run: Any, indice: int, agent_runs_dir: Path, errores: list[str]
     if run.get("estado") not in ESTADOS_VALIDOS:
         errores.append(f"{run_id}: estado inválido {run.get('estado')!r}")
 
-    if not isinstance(run.get("pr"), int):
+    # bool es subclase de int en Python: sin excluirlo, "pr": true pasaba.
+    pr = run.get("pr")
+    if not isinstance(pr, int) or isinstance(pr, bool):
         errores.append(f"{run_id}: pr debe ser entero")
 
     for campo_lista in ("agentes", "archivos_resumen", "verificaciones", "riesgos_residuales"):
@@ -109,7 +117,16 @@ def _validar_run(run: Any, indice: int, agent_runs_dir: Path, errores: list[str]
             errores.append(f"{run_id}: {campo_lista} debe ser una lista no vacía")
 
     run_id_valor = run.get("run_id")
+    if "run_id" in run and not isinstance(run_id_valor, str):
+        errores.append(f"runs[{indice}]: run_id debe ser string")
+        return
     if isinstance(run_id_valor, str):
+        if not PATRON_RUN_ID.fullmatch(run_id_valor):
+            errores.append(
+                f"runs[{indice}]: run_id inválido {run_id_valor!r} "
+                "(formato YYYY-MM-DD-<tipo>-<slug>, solo minúsculas, dígitos y guiones)"
+            )
+            return
         carpeta = agent_runs_dir / run_id_valor
         if not carpeta.exists():
             errores.append(f"{run_id_valor}: falta carpeta")

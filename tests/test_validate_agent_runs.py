@@ -114,3 +114,91 @@ def test_falla_si_hay_run_id_duplicado(tmp_path: Path) -> None:
 
     assert resultado.ok is False
     assert any("run_id duplicado" in error for error in resultado.errores)
+
+
+def _reescribir_primer_run(agent_runs: Path, **cambios: object) -> None:
+    index_path = agent_runs / "index.json"
+    data = json.loads(index_path.read_text(encoding="utf-8"))
+    data["runs"][0].update(cambios)
+    index_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def test_run_id_que_sale_del_directorio_no_valida_ledgers_ajenos(tmp_path: Path) -> None:
+    """Un run_id con '..' apuntaba a una carpeta fuera de agent-runs: el
+    validador aceptaba sus ledgers y el escaneo de secretos (solo subcarpetas
+    directas) no los recorría. Debe rechazarse antes de tocar el disco."""
+    agent_runs = copiar_agent_runs(tmp_path)
+    fuera = tmp_path / "fuera"
+    fuera.mkdir()
+    nombre_campo = "api" + "_key"
+    valor = "live" + "_credential_" + "1234567890"
+    for ledger in ("run-ledger.md", "cost-ledger.md", "tool-ledger.md"):
+        (fuera / ledger).write_text(f"{nombre_campo}: {valor}\n", encoding="utf-8")
+    index_path = agent_runs / "index.json"
+    data = json.loads(index_path.read_text(encoding="utf-8"))
+    data["runs"].append(run_minimo("../fuera"))
+    index_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    resultado = validar_agent_runs(agent_runs)
+
+    assert resultado.ok is False
+    assert any("run_id inválido" in error and "'../fuera'" in error for error in resultado.errores)
+
+
+@pytest.mark.parametrize(
+    "run_id",
+    [
+        "/tmp/run",
+        "2026-05-25-pr99/../../fuera",
+        "2026-05-25-pr99-Mayusculas",
+        "2026-05-25-pr99_guion_bajo",
+        "2026-05-25-",
+        "pr99-sin-fecha",
+        "",
+    ],
+)
+def test_run_id_fuera_de_convencion_falla(tmp_path: Path, run_id: str) -> None:
+    agent_runs = copiar_agent_runs(tmp_path)
+    _reescribir_primer_run(agent_runs, run_id=run_id)
+
+    resultado = validar_agent_runs(agent_runs)
+
+    assert resultado.ok is False
+    assert any("run_id inválido" in error for error in resultado.errores)
+
+
+@pytest.mark.parametrize("run_id", [123, None, ["2026-05-24-pr48-next-required-action"]])
+def test_run_id_no_string_falla_en_vez_de_saltarse_la_carpeta(
+    tmp_path: Path, run_id: object
+) -> None:
+    """Antes, un run_id no-string no verificaba carpeta ni ledgers y el run
+    pasaba sin error."""
+    agent_runs = copiar_agent_runs(tmp_path)
+    _reescribir_primer_run(agent_runs, run_id=run_id)
+
+    resultado = validar_agent_runs(agent_runs)
+
+    assert resultado.ok is False
+    assert any("run_id debe ser string" in error for error in resultado.errores)
+
+
+@pytest.mark.parametrize("pr", [True, False, "99", 99.0, None])
+def test_pr_debe_ser_entero_y_no_booleano(tmp_path: Path, pr: object) -> None:
+    agent_runs = copiar_agent_runs(tmp_path)
+    _reescribir_primer_run(agent_runs, pr=pr)
+
+    resultado = validar_agent_runs(agent_runs)
+
+    assert resultado.ok is False
+    assert any("pr debe ser entero" in error for error in resultado.errores)
+
+
+def test_todas_las_carpetas_de_runs_cumplen_la_convencion() -> None:
+    """Las carpetas existentes (indexadas o no) siguen YYYY-MM-DD-<tipo>-<slug>;
+    si no, el patrón del validador rechazaría runs legítimos al indexarlos."""
+    from scripts.validate_agent_runs import PATRON_RUN_ID
+
+    carpetas = [p.name for p in Path("docs/ops/agent-runs").iterdir() if p.is_dir()]
+
+    assert carpetas
+    assert [c for c in carpetas if not PATRON_RUN_ID.fullmatch(c)] == []
