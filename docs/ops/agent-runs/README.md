@@ -60,6 +60,8 @@ pytest tests/test_validate_agent_runs.py -q
 
 El validador comprueba que el índice sea JSON válido, que cada run tenga campos requeridos, que las carpetas presentes incluyan ledgers mínimos y que no aparezcan patrones obvios de secrets.
 
+El `run_id` debe seguir la convención de carpetas (`YYYY-MM-DD-<tipo>-<slug>`, solo minúsculas, dígitos y guiones): el validador rechaza cualquier otro valor, incluidos `/`, `..` y rutas absolutas, para que ningún run apunte a ledgers fuera de esta carpeta. `pr` debe ser un entero (no booleano).
+
 Ademas, el workflow `.github/workflows/agent-runs-validation.yml` corre estos mismos comandos en cada pull request y en cada push a `main`, con permisos minimos (`contents: read`) y sin secretos. Si el validador o los tests fallan en local, tambien fallaran en CI.
 
 ## Reglas de seguridad
