@@ -342,6 +342,24 @@ Checks obligatorios en `main` (branch protection): `Suite completa (pytest)`,
 - **Tests:** `tests/test_entregables_f27.py`.
 - **Verificar:** `pytest tests/test_entregables_f27.py`.
 
+### 33. Memoria en capas: organización, proyecto y agente (F28) — sin clasificar → 🔴 (propuesto 🟢)
+- **Archivos:** `agent/memoria_capas/` (`politica.py`: `resolver`,
+  `decidir_guardar`, `editar`, `seleccionar_olvido`, `validar_recuerdo`,
+  `revisar_sensibles`). Política pura: no persiste y **no está cableada** a
+  `main.py`, `brain.py` ni `memory.py`. Única dependencia interna:
+  `agent/sanitize.py`. Flag `DONA_MEMORIA_CAPAS_ENABLED` (apagado por defecto).
+- **Invariantes:** nada cruza de organización, proyecto o agente. Con la misma
+  clave gana agente > proyecto > organización. Solo lo que escribe el usuario
+  se guarda directo; lo inferido o externo pide aprobación. Credenciales, pagos,
+  salud personal y texto con inyección se bloquean. Olvidar funciona siempre,
+  incluso con el flag apagado, y por defecto borra en todas las capas del
+  contexto. Un recuerdo nunca concede permisos ni autonomía.
+- **Zona:** propuesta 🟢 verde mientras no esté cableada; el PR que la persista
+  (migración) y la inyecte al prompt será 🟡/🔴. La fila de
+  `docs/ops/zonificacion-autonomia.md` (archivo ROJO) la aplica Celestino.
+- **Tests:** `tests/test_memoria_capas_f28.py`.
+- **Verificar:** `pytest tests/test_memoria_capas_f28.py`.
+
 ## Mantener este mapa
 
 - Al añadir un módulo o test nuevo, agrega o actualiza su fila aquí en la misma PR.
