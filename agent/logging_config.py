@@ -41,9 +41,11 @@ _PATRON_TELEFONO = re.compile(r"(?<!\d)(\+?\d{2,4})\d{3,8}(\d{4})(?!\d)")
 
 # Teléfono escrito con separadores, como lo teclea una persona. El patrón de
 # arriba solo ve dígitos seguidos. NANP (EEUU): área y central empiezan por
-# 2–9, lo que descarta casi cualquier trío de contadores de un log.
+# 2–9, lo que descarta casi cualquier trío de contadores de un log. Los bordes
+# admiten cursiva de WhatsApp (_407-..._), viñeta (-407-...) y extensión (x12),
+# pero no un tramo interno de un id con guiones.
 _PATRON_TELEFONO_NANP = re.compile(
-    r"(?<![\w.+-])(?:\+?1[ .-]?)?\(?([2-9]\d{2})(?:\)[ .-]?|[ .-])[2-9]\d{2}[ .-]?(\d{4})(?![\w-])"
+    r"(?<![^\W_])(?<![.+])(?<!\w-)(?:\+?1[ .-]?)?\(?([2-9]\d{2})(?:\)[ .-]?|[ .-])[2-9]\d{2}[ .-]?(\d{4})(?!\d|-\w)"
 )
 # Internacional: exige '+' y separadores; los 10–15 dígitos se cuentan aparte.
 _PATRON_TELEFONO_INTL = re.compile(r"(?<!\w)\+(\d{1,3})(?:[ .-]?\(?\d{1,4}\)?){2,6}(?!\d)")
@@ -102,10 +104,21 @@ def enmascarar_telefono(texto: str) -> str:
 
 
 def _enmascarar_internacional(match: re.Match) -> str:
-    digitos = re.sub(r"\D", "", match.group())
-    if not 10 <= len(digitos) <= 15:
-        return match.group()
-    return f"+{match.group(1)}****{digitos[-4:]}"
+    # El patrón también absorbe los números que sigan al teléfono ("+52 55 1234
+    # 5678 2026-12-24"). Se corta en el último grupo que quepa en 15 dígitos: si
+    # se descartara el match entero, el teléfono saldría completo.
+    texto = match.group()
+    digitos, fin = "", 0
+    for grupo in re.finditer(r"\d+", texto):
+        if len(digitos) + len(grupo.group()) > 15:
+            break
+        digitos += grupo.group()
+        fin = grupo.end()
+    else:
+        fin = len(texto)
+    if len(digitos) < 10:
+        return texto
+    return f"+{match.group(1)}****{digitos[-4:]}{texto[fin:]}"
 
 
 def _enmascarar_email(match: re.Match) -> str:

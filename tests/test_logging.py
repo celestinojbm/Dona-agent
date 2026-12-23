@@ -112,6 +112,23 @@ class TestRedactarTelefonoConSeparadores:
         assert redactar_pii(una) == una
 
     @pytest.mark.parametrize(
+        ("texto", "esperado"),
+        [
+            ("+52 55 1234 5678 2026-12-24", "+52****5678 2026-12-24"),
+            ("+52 55 1234 5678 55 8765 4321", "+52****7855 8765 4321"),
+            ("+52 55 1234 5678 9 10 11", "+52****8910 11"),
+            ("_407-693-6023_", "_407****6023_"),
+            ("-407-693-6023", "-407****6023"),
+            ("407-693-6023-", "407****6023-"),
+            ("407-693-6023x12", "407****6023x12"),
+        ],
+    )
+    def test_enmascara_aunque_haya_algo_pegado(self, texto, esperado):
+        una = redactar_pii(texto)
+        assert una == esperado
+        assert redactar_pii(una) == una
+
+    @pytest.mark.parametrize(
         "texto",
         [
             "2026-12-24 10:30:00",
@@ -123,6 +140,8 @@ class TestRedactarTelefonoConSeparadores:
             "intentos +1 2 3",
             "versión 3.11.4",
             "pedido 12-345-6789",
+            "pedido AB-234-567-8901",
+            "pedido 234-567-8901-XY",
         ],
     )
     def test_no_toca_lo_que_no_es_telefono(self, texto):
