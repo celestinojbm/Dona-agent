@@ -14,8 +14,12 @@ En desarrollo:
 
 Reglas de redaction (solo aplica a nivel INFO o superior, no a DEBUG):
   - Teléfono E.164 (con o sin '+'): 521234567890 → 5212****7890
+  - Teléfono con separadores: 407-693-6023 → 407****6023, +52 55 1234 5678 → +52****5678
   - Email: foo@bar.com → fo***@bar.com
   - Bearer / claves API obvias (sk-..., whsec_..., cs_(live|test)_..., xoxb-..., re_...)
+  - Claves de Stripe (sk_live_...), Google (AIza..., ya29....), Groq (gsk_...),
+    Meta (EAA...) y Replicate (r8_...)
+  - Credenciales en la query de una URL: ?key=..., &appid=..., &access_token=...
   - Stripe identifiers de objeto (cus_, sub_, pi_, in_, seti_, ch_)
 
 DEBUG nunca redacta: si necesitás ver PII real para diagnosticar, subí el nivel a DEBUG
@@ -34,6 +38,17 @@ from datetime import UTC, datetime
 # Lookbehind/forward evitan romper números más largos en los que esto está embebido.
 # Cabeza captura el '+' y 2–4 dígitos para preservar el código de país.
 _PATRON_TELEFONO = re.compile(r"(?<!\d)(\+?\d{2,4})\d{3,8}(\d{4})(?!\d)")
+
+# Teléfono escrito con separadores, como lo teclea una persona. El patrón de
+# arriba solo ve dígitos seguidos. NANP (EEUU): área y central empiezan por
+# 2–9, lo que descarta casi cualquier trío de contadores de un log. Los bordes
+# admiten cursiva de WhatsApp (_407-..._), viñeta (-407-...) y extensión (x12),
+# pero no un tramo interno de un id con guiones.
+_PATRON_TELEFONO_NANP = re.compile(
+    r"(?<![^\W_])(?<![.+])(?<!\w-)(?:\+?1[ .-]?)?\(?([2-9]\d{2})(?:\)[ .-]?|[ .-])[2-9]\d{2}[ .-]?(\d{4})(?!\d|-\w)"
+)
+# Internacional: exige '+' y separadores; los 10–15 dígitos se cuentan aparte.
+_PATRON_TELEFONO_INTL = re.compile(r"(?<!\w)\+(\d{1,3})(?:[ .-]?\(?\d{1,4}\)?){2,6}(?!\d)")
 
 # Email RFC simplificado.
 _PATRON_EMAIL = re.compile(r"\b([A-Za-z0-9._%+-]{1,2})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
@@ -57,7 +72,19 @@ _PATRON_API_KEY = re.compile(
     r"|re_[A-Za-z0-9_\-]{16,}"
     r"|xkeysib-[A-Za-z0-9]{16,}"
     r"|dona-[a-f0-9]{12}"
+    r"|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"
+    r"|AIza[A-Za-z0-9_\-]{30,}"
+    r"|ya29\.[A-Za-z0-9_\-]{20,}"
+    r"|gsk_[A-Za-z0-9]{20,}"
+    r"|EAA[A-Za-z0-9]{40,}"
+    r"|r8_[A-Za-z0-9]{30,}"
     r")\b"
+)
+
+# Credencial en la query de una URL. httpx incluye la URL completa en el mensaje
+# de HTTPStatusError, y Gemini, Maps, NewsAPI y OpenWeather la llevan ahí.
+_PATRON_QUERY_SECRETA = re.compile(
+    r"(?i)([?&](?:key|api_?key|appid|token|access_token|refresh_token|client_secret)=)[^&\s\"'<>]+"
 )
 
 # Token de /webhook/inbound/<token>: base64url(nonce|telefono).hmac_sha256_hex.
@@ -69,8 +96,29 @@ _PATRON_TOKEN_INBOUND = re.compile(r"(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{16,}\.[a-
 
 
 def enmascarar_telefono(texto: str) -> str:
-    """Enmascara números de teléfono: 521234567890 → 5212****7890."""
-    return _PATRON_TELEFONO.sub(r"\1****\2", texto)
+    """Enmascara teléfonos, seguidos (521234567890 → 5212****7890) o con
+    separadores (407-693-6023 → 407****6023)."""
+    texto = _PATRON_TELEFONO.sub(r"\1****\2", texto)
+    texto = _PATRON_TELEFONO_NANP.sub(r"\1****\2", texto)
+    return _PATRON_TELEFONO_INTL.sub(_enmascarar_internacional, texto)
+
+
+def _enmascarar_internacional(match: re.Match) -> str:
+    # El patrón también absorbe los números que sigan al teléfono ("+52 55 1234
+    # 5678 2026-12-24"). Se corta en el último grupo que quepa en 15 dígitos: si
+    # se descartara el match entero, el teléfono saldría completo.
+    texto = match.group()
+    digitos, fin = "", 0
+    for grupo in re.finditer(r"\d+", texto):
+        if len(digitos) + len(grupo.group()) > 15:
+            break
+        digitos += grupo.group()
+        fin = grupo.end()
+    else:
+        fin = len(texto)
+    if len(digitos) < 10:
+        return texto
+    return f"+{match.group(1)}****{digitos[-4:]}{texto[fin:]}"
 
 
 def _enmascarar_email(match: re.Match) -> str:
@@ -88,6 +136,7 @@ def redactar_pii(texto: str) -> str:
     # Orden importa: primero los tokens (que contienen dígitos largos, podrían
     # ser confundidos con teléfonos), después email, después teléfono.
     texto = _PATRON_TOKEN_INBOUND.sub("[REDACTED_TOKEN]", texto)
+    texto = _PATRON_QUERY_SECRETA.sub(r"\1[REDACTED]", texto)
     texto = _PATRON_API_KEY.sub("[REDACTED_KEY]", texto)
     texto = _PATRON_BEARER.sub("Bearer [REDACTED]", texto)
     texto = _PATRON_EMAIL.sub(_enmascarar_email, texto)

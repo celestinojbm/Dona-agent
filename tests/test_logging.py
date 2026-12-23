@@ -87,6 +87,126 @@ class TestRedactarPII:
         assert primero == segundo
 
 
+class TestRedactarTelefonoConSeparadores:
+    """El texto del usuario se loguea en INFO y la gente escribe los teléfonos
+    con guiones, espacios o paréntesis."""
+
+    @pytest.mark.parametrize(
+        ("texto", "esperado"),
+        [
+            ("407-693-6023", "407****6023"),
+            ("407 693 6023", "407****6023"),
+            ("407.693.6023", "407****6023"),
+            ("(407) 693-6023", "407****6023"),
+            ("(407)693-6023", "407****6023"),
+            ("+1 407 693 6023", "407****6023"),
+            ("1-407-693-6023", "407****6023"),
+            ("+52 55 1234 5678", "+52****5678"),
+            ("+52 1 55 1234 5678", "+52****5678"),
+            ("+34 612 34 56 78", "+34****5678"),
+        ],
+    )
+    def test_enmascara(self, texto, esperado):
+        una = redactar_pii(f"llama al {texto}, gracias")
+        assert una == f"llama al {esperado}, gracias"
+        assert redactar_pii(una) == una
+
+    @pytest.mark.parametrize(
+        ("texto", "esperado"),
+        [
+            ("+52 55 1234 5678 2026-12-24", "+52****5678 2026-12-24"),
+            ("+52 55 1234 5678 55 8765 4321", "+52****7855 8765 4321"),
+            ("+52 55 1234 5678 9 10 11", "+52****8910 11"),
+            ("_407-693-6023_", "_407****6023_"),
+            ("-407-693-6023", "-407****6023"),
+            ("407-693-6023-", "407****6023-"),
+            ("407-693-6023x12", "407****6023x12"),
+        ],
+    )
+    def test_enmascara_aunque_haya_algo_pegado(self, texto, esperado):
+        una = redactar_pii(texto)
+        assert una == esperado
+        assert redactar_pii(una) == una
+
+    @pytest.mark.parametrize(
+        "texto",
+        [
+            "2026-12-24 10:30:00",
+            "2026-12-24 2026-12-25",
+            "127.0.0.1:8000",
+            "192.168.100.2000",
+            "req 550e8400-e29b-41d4-a716-44665544abcd",
+            "status 200 101 1234",
+            "intentos +1 2 3",
+            "versión 3.11.4",
+            "pedido 12-345-6789",
+            "pedido AB-234-567-8901",
+            "pedido 234-567-8901-XY",
+        ],
+    )
+    def test_no_toca_lo_que_no_es_telefono(self, texto):
+        assert redactar_pii(texto) == texto
+
+
+class TestRedactarClavesDeProveedores:
+    # Valores armados en ejecución: gitleaks no debe ver claves literales.
+    @pytest.mark.parametrize(
+        "clave",
+        [
+            "sk_" + "live_" + "a1B2" * 6,
+            "rk_" + "test_" + "a1B2" * 6,
+            "AI" + "za" + "aB3d" * 8 + "abc",
+            "ya" + "29." + "aB3d" * 10,
+            "gs" + "k_" + "aB3d" * 12,
+            "EA" + "A" + "aB3d" * 20,
+            "r" + "8_" + "aB3d" * 9,
+        ],
+    )
+    def test_clave_suelta_se_redacta(self, clave):
+        assert redactar_pii(f"clave={clave} fin") == "clave=[REDACTED_KEY] fin"
+
+    @pytest.mark.parametrize(
+        "parametro",
+        ["key", "apiKey", "api_key", "appid", "token", "access_token", "client_secret"],
+    )
+    def test_credencial_en_query_se_redacta(self, parametro):
+        valor = "0123456789abcdef" * 2
+        url = f"https://api.example.com/v1?q=x&{parametro}={valor}&lang=es"
+        una = redactar_pii(f"error for url '{url}'")
+        assert valor not in una
+        assert f"{parametro}=[REDACTED]&lang=es'" in una
+        assert redactar_pii(una) == una
+
+    def test_error_de_httpx_no_filtra_la_clave(self):
+        import httpx
+
+        valor = "0123456789abcdef" * 2
+        req = httpx.Request("GET", "https://api.example.com/f", params={"appid": valor})
+        with pytest.raises(httpx.HTTPStatusError) as exc:
+            httpx.Response(401, request=req).raise_for_status()
+        assert valor in str(exc.value)  # la fuga existe sin el redactor
+        assert valor not in redactar_pii(str(exc.value))
+
+    def test_query_sin_credencial_queda_igual(self):
+        url = "https://api.example.com/v1?q=llave&page=2&monkey=1"
+        assert redactar_pii(url) == url
+
+    @pytest.mark.parametrize("racha", ["407-", "+1 ", "+52 55 ", "?key=", "EAA", "(407) "])
+    def test_patrones_nuevos_son_lineales(self, racha):
+        # Se miden solo estos patrones: el de email es cuadrático con rachas
+        # de guiones y taparía el resultado.
+        import time
+
+        from agent.logging_config import _PATRON_API_KEY, _PATRON_QUERY_SECRETA
+
+        texto = racha * 20_000
+        inicio = time.monotonic()
+        enmascarar_telefono(texto)
+        _PATRON_API_KEY.sub("", texto)
+        _PATRON_QUERY_SECRETA.sub("", texto)
+        assert time.monotonic() - inicio < 2.0
+
+
 class TestRedactarTokenInbound:
     """El middleware loguea `POST /webhook/inbound/<token> 200` en INFO. El
     token es credencial sin expiración y lleva el teléfono en base64."""
