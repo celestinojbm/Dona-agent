@@ -342,6 +342,27 @@ Checks obligatorios en `main` (branch protection): `Suite completa (pytest)`,
 - **Tests:** `tests/test_entregables_f27.py`.
 - **Verificar:** `pytest tests/test_entregables_f27.py`.
 
+### 35. Orquestador con subagentes en paralelo (F29) — sin clasificar → 🔴 (propuesto 🟢)
+- **Archivos:** `agent/orquestador/` (`politica.py`: `validar_plan`,
+  `validar_progreso`, `decidir_lote`, `huella_subtarea`, `iniciar`,
+  `registrar_resultado`, `cancelar`, `estado_plan`, `contexto_para`,
+  `describir_plan`). Política pura: no llama a modelos, no lanza jobs, no
+  persiste, no cobra y **no está cableada**. Dependencias internas:
+  `agent/autonomia/politica.py` (F1) y `agent/sanitize.py`. Flag
+  `DONA_ORQUESTADOR_ENABLED` (apagado por defecto).
+- **Invariantes:** la autonomía la decide F1 por subtarea. Lo que está en curso y
+  lo ya elegido en el lote se reserva contra el tope del plan y el tope diario
+  de F1. La aprobación se liga a la huella de plan, subtarea, intento y
+  resultados de los que depende. Solo `lectura` y `borrador` se reintentan. Un
+  subagente no crea otros ni toca permisos, autonomía o credenciales, y solo ve
+  los resultados de sus dependencias directas, saneados como dato externo.
+  Cancelar funciona siempre, también con el flag apagado.
+- **Zona:** propuesta 🟢 verde mientras no esté cableada; el PR que añada
+  ejecutor, tabla y cobro será 🔴/🟡. La fila de
+  `docs/ops/zonificacion-autonomia.md` (archivo ROJO) la aplica Celestino.
+- **Tests:** `tests/test_orquestador_f29.py`.
+- **Verificar:** `pytest tests/test_orquestador_f29.py`.
+
 ## Mantener este mapa
 
 - Al añadir un módulo o test nuevo, agrega o actualiza su fila aquí en la misma PR.
