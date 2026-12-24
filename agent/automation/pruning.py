@@ -16,8 +16,10 @@ Reglas:
         (confirmed/released/failed) más antiguas que `dias` Y cuya acción
         asociada también es vieja o ya no existe (no rompemos
         trazabilidad de acciones activas).
-  - Audit log siempre se mantiene MÁS tiempo que las acciones (defaults
-    180/90 vs 365). El owner puede ajustar via parámetros.
+  - El audit log se conserva SIEMPRE al menos RETENCION_MINIMA_DIAS_AUDIT
+    (365) días: pruning_audit_log aplica max(dias, 365) aquí, en el punto
+    único por el que pasan todos los llamadores. Se puede ampliar vía
+    `dias`, nunca acortar (roadmap 8.1 · A12).
   - Cada ejecución de pruning emite audit log evento 'pruning_executed'
     con counters · sin filtrar contenido.
 
@@ -42,6 +44,9 @@ DEFAULT_MAX_DELETE = 1000
 DEFAULT_DIAS_ACCIONES = 180
 DEFAULT_DIAS_RESERVAS = 180
 DEFAULT_DIAS_AUDIT = 365
+
+# Piso de retención del audit log · ningún llamador puede bajarlo (8.1)
+RETENCION_MINIMA_DIAS_AUDIT = 365
 
 
 _ESTADOS_TERMINALES_ACCION = ("completed", "rejected", "failed", "cancelled")
@@ -198,6 +203,12 @@ async def pruning_audit_log(
 
     Default 365 días · más conservador que acciones/reservas porque el
     audit log es crítico para CCPA/CPRA y para investigar incidentes.
+
+    La retención efectiva es max(dias, RETENCION_MINIMA_DIAS_AUDIT): un
+    `dias` entre 90 y 364 se eleva a 365 (con WARNING) en vez de borrar
+    antes de tiempo. `dias` y `cutoff` del resultado, y el evento
+    'pruning_executed', reflejan el valor efectivo. Menos de 90 sigue
+    siendo ValueError.
     """
     from agent.automation.models import AuditLogAutomatizacion
     from agent.memory import async_session
@@ -206,6 +217,12 @@ async def pruning_audit_log(
         raise ValueError("dias debe ser >= 90 para audit log (compliance)")
     if max_delete <= 0 or max_delete > 10000:
         raise ValueError("max_delete fuera de rango")
+    if dias < RETENCION_MINIMA_DIAS_AUDIT:
+        logger.warning(
+            f"[PRUNING] retención de audit log elevada de {dias} a "
+            f"{RETENCION_MINIMA_DIAS_AUDIT} días (mínimo)"
+        )
+        dias = RETENCION_MINIMA_DIAS_AUDIT
 
     cutoff = datetime.utcnow() - timedelta(days=dias)
 

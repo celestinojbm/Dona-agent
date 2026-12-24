@@ -5,7 +5,7 @@ Tests del módulo agent.automation.pruning:
   - dry_run default · cuenta sin borrar
   - ejecutar_borrado=True borra hasta max_delete
   - dias muy bajo lanza ValueError (anti-borrado-corto)
-  - audit log se conserva más tiempo (>= 90 días)
+  - audit log se conserva al menos 365 días, pida lo que pida el llamador
   - sólo borra estados terminales (no in-flight)
   - emite audit log 'pruning_executed' al borrar
 """
@@ -190,6 +190,104 @@ class TestPruningAuditLog:
         await _crear_audit_viejo("action_completed", 30)
         r = await pr.pruning_audit_log(dias=365, ejecutar_borrado=True)
         assert r["borradas"] == 0
+
+
+# ─── Retención mínima del audit log (roadmap 8.1 · A12) ─────────────────
+
+
+async def _ids_audit() -> set[int]:
+    """Ids del audit log sin el evento del propio pruning: SQLite reutiliza
+    el id recién borrado y ese evento parecería la fila vieja."""
+    from sqlalchemy import select
+
+    from agent.automation.models import AuditLogAutomatizacion
+    async with agent.memory.async_session() as s:
+        r = await s.execute(
+            select(AuditLogAutomatizacion.id).where(
+                AuditLogAutomatizacion.evento != "pruning_executed"
+            )
+        )
+        return set(r.scalars().all())
+
+
+class TestRetencionMinimaAudit:
+    @pytest.mark.parametrize("dias", [90, 180, 364])
+    async def test_borrado_respeta_365_aunque_pidan_menos(self, db, dias):
+        _, pr = db
+        reciente = await _crear_audit_viejo("action_completed", 200)
+        limite = await _crear_audit_viejo("action_completed", 364)
+        vencido = await _crear_audit_viejo("action_completed", 366)
+        r = await pr.pruning_audit_log(dias=dias, ejecutar_borrado=True)
+        assert r["candidatas"] == 1
+        assert r["borradas"] == 1
+        assert r["dias"] == 365
+        ids = await _ids_audit()
+        assert {reciente, limite} <= ids
+        assert vencido not in ids
+
+    async def test_preview_cuenta_lo_mismo_que_borraria(self, db):
+        _, pr = db
+        await _crear_audit_viejo("action_completed", 200)
+        await _crear_audit_viejo("action_completed", 400)
+        previa = await pr.pruning_audit_log(dias=90)
+        assert previa["dry_run"] is True
+        assert previa["candidatas"] == 1
+        real = await pr.pruning_audit_log(dias=90, ejecutar_borrado=True)
+        assert real["borradas"] == previa["candidatas"]
+
+    async def test_una_retencion_mayor_no_se_recorta(self, db):
+        _, pr = db
+        conservado = await _crear_audit_viejo("action_completed", 400)
+        vencido = await _crear_audit_viejo("action_completed", 800)
+        r = await pr.pruning_audit_log(dias=730, ejecutar_borrado=True)
+        assert r["dias"] == 730
+        ids = await _ids_audit()
+        assert conservado in ids
+        assert vencido not in ids
+
+    async def test_avisa_solo_cuando_eleva_la_retencion(self, db, caplog):
+        _, pr = db
+        with caplog.at_level("WARNING", logger="dona"):
+            await pr.pruning_audit_log(dias=365)
+            assert "retención de audit log elevada" not in caplog.text
+            await pr.pruning_audit_log(dias=180)
+        assert "elevada de 180 a 365 días" in caplog.text
+
+    async def test_evento_pruning_registra_los_dias_efectivos(self, db):
+        import json
+
+        from sqlalchemy import select
+
+        from agent.automation.models import AuditLogAutomatizacion
+        _, pr = db
+        await _crear_audit_viejo("action_completed", 400)
+        await pr.pruning_audit_log(dias=180, ejecutar_borrado=True)
+        async with agent.memory.async_session() as s:
+            r = await s.execute(
+                select(AuditLogAutomatizacion.payload_summary).where(
+                    AuditLogAutomatizacion.evento == "pruning_executed"
+                )
+            )
+            payloads = [json.loads(p) for p in r.scalars().all()]
+        assert [p["dias"] for p in payloads] == [365]
+
+    @pytest.mark.parametrize("tabla", ["all", "audit_log"])
+    async def test_endpoint_admin_con_dias_por_defecto(
+        self, db, monkeypatch, tabla,
+    ):
+        """El POST usa dias=180 por defecto: antes borraba audit de 180+."""
+        import agent.main as main
+        monkeypatch.setattr(main, "_verificar_admin", lambda request: True)
+        conservado = await _crear_audit_viejo("high_execution_succeeded", 200)
+        vencido = await _crear_audit_viejo("high_execution_succeeded", 400)
+        out = await main.admin_automation_prune_execute(
+            request=None, confirm="BORRAR", tabla=tabla,
+        )
+        assert out["audit_log"]["borradas"] == 1
+        assert out["audit_log"]["dias"] == 365
+        ids = await _ids_audit()
+        assert conservado in ids
+        assert vencido not in ids
 
 
 # ─── Audit log de pruning ────────────────────────────────────────────────
