@@ -353,8 +353,8 @@ Checks obligatorios en `main` (branch protection): `Suite completa (pytest)`,
 - **Invariantes:** la autonomía la decide F1 por subtarea. Lo que está en curso y
   lo ya elegido en el lote se reserva contra el tope del plan y el tope diario
   de F1. La aprobación se liga a la huella de plan, subtarea, intento y
-  resultados de los que depende. Solo `lectura` y `borrador` se reintentan. Un
-  subagente no crea otros ni toca permisos, autonomía o credenciales, y solo ve
+  resultados de los que depende. Solo `lectura` y `borrador` se reintentan,
+  nunca un tipo siempre-humano de F1. Un subagente no crea otros ni toca permisos, autonomía o credenciales, y solo ve
   los resultados de sus dependencias directas, saneados como dato externo.
   Cancelar funciona siempre, también con el flag apagado.
 - **Zona:** propuesta 🟢 verde mientras no esté cableada; el PR que añada

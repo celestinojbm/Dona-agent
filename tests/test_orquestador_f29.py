@@ -168,6 +168,8 @@ def test_variantes_de_tipo_no_esquivan_la_lista(tipo):
         ({"a": Progreso(intentos=-1), "b": Progreso()}, "progreso_invalido"),
         ({"a": Progreso(creditos_gastados=-5), "b": Progreso()}, "progreso_invalido"),
         ({"a": Progreso(resultado=None), "b": Progreso()}, "progreso_invalido"),
+        ({"a": Progreso(creditos_previos=-1), "b": Progreso()}, "progreso_invalido"),
+        ({"a": Progreso(creditos_previos=1), "b": Progreso()}, "progreso_invalido"),
         ({"a": Progreso("en_curso"), "b": Progreso()}, "progreso_invalido"),
         ({"a": Progreso(), "b": Progreso("en_curso", 1)}, "progreso_incoherente"),
         ({"a": Progreso("fallida", 1), "b": Progreso("completada", 1)}, "progreso_incoherente"),
@@ -366,6 +368,14 @@ def test_gasto_y_envio_no_se_reintentan(clase):
     assert prog["a"].estado == "fallida"
 
 
+@pytest.mark.parametrize("tipo", ["envio_tercero", "destructiva"])
+@pytest.mark.parametrize("clase", ["lectura", "borrador"])
+def test_tipo_siempre_humano_mal_clasificado_no_se_reintenta(tipo, clase):
+    plan = _plan(_st("a", tipo_accion=tipo, clase_accion=clase))
+    prog = _terminar(plan, progreso_inicial(plan), "a", exito=False)
+    assert prog["a"].estado == "fallida"
+
+
 def test_exito_solo_con_true():
     plan = _plan(_gasto("a", 1))
     assert _terminar(plan, progreso_inicial(plan), "a", exito="false")["a"].estado == "fallida"
@@ -412,6 +422,25 @@ def test_cancelar_funciona_con_flag_apagado_y_cuenta_gasto_tardio(monkeypatch):
     for _ in range(2):  # la reentrega no suma dos veces
         prog = registrar_resultado(plan, prog, "b", intento=1, exito=True, creditos_gastados=5)
     assert prog["b"] == Progreso("cancelada", 1, 5)
+
+
+def test_cancelar_un_reintento_suma_el_gasto_de_ambos_intentos():
+    plan = _plan(_st("a"))
+    prog = _terminar(plan, progreso_inicial(plan), "a", exito=False, creditos_gastados=2)
+    prog, _ = cancelar(iniciar(plan, prog, "a"))
+    assert prog["a"].creditos_gastados == 2
+    for _ in range(2):  # la reentrega no suma dos veces
+        prog = registrar_resultado(plan, prog, "a", intento=2, exito=True, creditos_gastados=3)
+        assert prog["a"].creditos_gastados == 5
+
+
+def test_cancelar_entre_intentos_no_duplica_el_gasto():
+    plan = _plan(_st("a"))
+    prog = _terminar(plan, progreso_inicial(plan), "a", exito=False, creditos_gastados=2)
+    prog, corriendo = cancelar(prog)
+    assert corriendo == ()
+    prog = registrar_resultado(plan, prog, "a", intento=1, exito=False, creditos_gastados=2)
+    assert prog["a"].creditos_gastados == 2
 
 
 @pytest.mark.parametrize(

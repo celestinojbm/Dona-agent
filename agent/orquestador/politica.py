@@ -20,8 +20,9 @@ Reglas propias de F29:
   subtareas paralelas verían el mismo saldo y juntas lo superarían.
 - La aprobación se liga a la huella del plan, la subtarea, el intento y los
   resultados de los que depende: si algo cambia, hay que aprobar de nuevo.
-- Solo `lectura` y `borrador` se reintentan. Repetir un gasto o un envío que
-  falló a medias podría duplicar su efecto.
+- Solo `lectura` y `borrador` se reintentan, y nunca un tipo siempre-humano de
+  F1 aunque venga mal clasificado. Repetir un gasto o un envío que falló a
+  medias podría duplicar su efecto.
 - Si una subtarea falla, se omite lo que depende de ella; el resto sigue.
 - Cada subagente recibe solo los resultados de sus dependencias directas,
   saneados como dato externo: así una inyección no salta de uno a otro.
@@ -40,7 +41,7 @@ import re
 from collections.abc import Collection, Mapping
 from dataclasses import asdict, dataclass, field, replace
 
-from agent.autonomia.politica import CLASES_SEGURAS_AUTO, evaluar_politica
+from agent.autonomia.politica import CLASES_SEGURAS_AUTO, TIPOS_SIEMPRE_HUMANOS, evaluar_politica
 from agent.sanitize import sanitizar_datos_externos
 
 _ENV_FLAG = "DONA_ORQUESTADOR_ENABLED"
@@ -106,6 +107,7 @@ class Progreso:
     intentos: int = 0  # intentos ya iniciados
     creditos_gastados: int = 0
     resultado: str = field(default="", repr=False)  # puede llevar datos del usuario
+    creditos_previos: int = 0  # parte de creditos_gastados de intentos anteriores
 
 
 @dataclass(frozen=True)
@@ -238,6 +240,8 @@ def validar_progreso(plan: PlanOrquestacion, progreso: Mapping[str, Progreso]) -
             or not _es_entero_no_negativo(p.intentos)
             or not _es_entero_no_negativo(p.creditos_gastados)
             or not isinstance(p.resultado, str)
+            or not _es_entero_no_negativo(p.creditos_previos)
+            or p.creditos_previos > p.creditos_gastados
             or (p.estado in (EN_CURSO, COMPLETADA, FALLIDA) and p.intentos == 0)
         ):
             return Validacion(False, "progreso_invalido")
@@ -387,7 +391,10 @@ def iniciar(
     p = progreso[s.id]
     if p.estado != PENDIENTE or not _lista(s, progreso):
         raise ValueError("la subtarea no está lista para iniciar")
-    return {**progreso, s.id: replace(p, estado=EN_CURSO, intentos=p.intentos + 1)}
+    en_curso = replace(
+        p, estado=EN_CURSO, intentos=p.intentos + 1, creditos_previos=p.creditos_gastados
+    )
+    return {**progreso, s.id: en_curso}
 
 
 def registrar_resultado(
@@ -418,8 +425,10 @@ def registrar_resultado(
     if intento != p.intentos:
         return nuevo
     if p.estado == CANCELADA:
-        # max y no suma: la reentrega del mismo resultado no cobra dos veces.
-        nuevo[s.id] = replace(p, creditos_gastados=max(p.creditos_gastados, creditos_gastados))
+        # max y no suma: la reentrega del mismo resultado no cobra dos veces. Lo
+        # gastado en intentos anteriores sí se suma.
+        total = p.creditos_previos + creditos_gastados
+        nuevo[s.id] = replace(p, creditos_gastados=max(p.creditos_gastados, total))
         return nuevo
     if p.estado != EN_CURSO:
         return nuevo
@@ -428,7 +437,10 @@ def registrar_resultado(
     if exito is True:
         nuevo[s.id] = replace(p, estado=COMPLETADA, resultado=resultado)
         return nuevo
-    if s.clase_accion in CLASES_SEGURAS_AUTO and p.intentos < MAX_INTENTOS_SEGUROS:
+    repetible = (
+        s.clase_accion in CLASES_SEGURAS_AUTO and s.tipo_accion not in TIPOS_SIEMPRE_HUMANOS
+    )
+    if repetible and p.intentos < MAX_INTENTOS_SEGUROS:
         nuevo[s.id] = replace(p, estado=PENDIENTE)
         return nuevo
     nuevo[s.id] = replace(p, estado=FALLIDA)
