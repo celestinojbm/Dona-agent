@@ -342,6 +342,31 @@ Checks obligatorios en `main` (branch protection): `Suite completa (pytest)`,
 - **Tests:** `tests/test_entregables_f27.py`.
 - **Verificar:** `pytest tests/test_entregables_f27.py`.
 
+### 36. Registro de auditoría y replay exportable (F34) — sin clasificar → 🔴 (propuesto 🟢)
+- **Archivos:** `agent/auditoria/` (`politica.py`: `evento_desde_fila`,
+  `validar_solicitud`, `decidir_exportacion`, `seleccionar_eventos`,
+  `filtrar_detalle`, `construir_exportacion`, `exportacion_a_json`,
+  `exportacion_a_csv`, `verificar_exportacion`, `replay_accion`). Política pura
+  sobre filas ya leídas de `audit_log_automatizacion`: no consulta la base de
+  datos, no escribe archivos y **no está cableada** a `main.py` ni a la landing.
+  Flag `DONA_AUDITORIA_EXPORTABLE_ENABLED` (apagado por defecto).
+- **Invariantes:** con el flag apagado no se exporta ni se repasa nada (verificar
+  un archivo ya entregado sí se puede). Solo el dueño. Un evento se atribuye por
+  `accion_id` contra las acciones del dueño, nunca solo por `telefono_short`, que
+  está truncado y puede coincidir entre cuentas. Lo no atribuible se excluye y se
+  cuenta. El detalle sale por lista blanca (códigos, enteros acotados y
+  booleanos), sin texto libre. Más de 5000 eventos o 366 días es un error, no un
+  recorte. Cadena sha256 desde la cabecera: detecta ediciones parciales; una
+  reescritura completa solo se detecta con `huella_esperada`. El replay no
+  reejecuta nada.
+- **Al añadir un evento** a `EVENTOS_VALIDOS` (`agent/automation/audit.py`),
+  agrega su texto en `TEXTOS_EVENTO`; un test lo exige.
+- **Zona:** propuesta 🟢 verde mientras no esté cableada (sin efecto en runtime);
+  el PR que la cablee expone datos del usuario y será 🟡/🔴. La fila de
+  `docs/ops/zonificacion-autonomia.md` (archivo ROJO) la aplica Celestino.
+- **Tests:** `tests/test_auditoria_f34.py`.
+- **Verificar:** `pytest tests/test_auditoria_f34.py`.
+
 ## Mantener este mapa
 
 - Al añadir un módulo o test nuevo, agrega o actualiza su fila aquí en la misma PR.
