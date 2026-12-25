@@ -235,6 +235,23 @@ class TestRetencionMinimaAudit:
         real = await pr.pruning_audit_log(dias=90, ejecutar_borrado=True)
         assert real["borradas"] == previa["candidatas"]
 
+    async def test_endpoint_preview_muestra_los_dias_efectivos(
+        self, db, monkeypatch,
+    ):
+        """Quien pide 180 ve en el preview que se aplicarán 365."""
+        import agent.main as main
+        monkeypatch.setattr(main, "_verificar_admin", lambda request: True)
+        await _crear_audit_viejo("action_completed", 200)
+        await _crear_audit_viejo("action_completed", 400)
+        out = await main.admin_automation_prune_preview(
+            request=None, dias_acciones=60, dias_reservas=90, dias_audit=180,
+        )
+        assert out["audit_log"]["dry_run"] is True
+        assert out["audit_log"]["candidatas"] == 1
+        assert out["audit_log"]["dias"] == 365
+        assert out["acciones"]["dias"] == 60
+        assert out["reservas"]["dias"] == 90
+
     async def test_una_retencion_mayor_no_se_recorta(self, db):
         _, pr = db
         conservado = await _crear_audit_viejo("action_completed", 400)

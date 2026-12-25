@@ -89,6 +89,7 @@ async def pruning_acciones(
             return await _emit_preview(
                 tabla="acciones_automatizacion",
                 cutoff=cutoff,
+                dias=dias,
                 total_candidatas=total_candidatas,
                 max_delete=max_delete,
             )
@@ -160,6 +161,7 @@ async def pruning_reservas(
             return await _emit_preview(
                 tabla="automation_reservas_credito",
                 cutoff=cutoff,
+                dias=dias,
                 total_candidatas=total_candidatas,
                 max_delete=max_delete,
             )
@@ -238,6 +240,7 @@ async def pruning_audit_log(
             return await _emit_preview(
                 tabla="audit_log_automatizacion",
                 cutoff=cutoff,
+                dias=dias,
                 total_candidatas=total_candidatas,
                 max_delete=max_delete,
             )
@@ -280,6 +283,7 @@ async def _emit_preview(
     *,
     tabla: str,
     cutoff: datetime,
+    dias: int,
     total_candidatas: int,
     max_delete: int,
 ) -> dict[str, Any]:
@@ -290,6 +294,7 @@ async def _emit_preview(
         "borradas": 0,
         "restantes": total_candidatas,
         "max_delete": max_delete,
+        "dias": dias,
         "cutoff": cutoff.isoformat(),
         "dry_run": True,
     }
