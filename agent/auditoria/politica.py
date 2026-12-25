@@ -94,6 +94,8 @@ _CLAVES_ENTERO = frozenset(
     {
         "costo_creditos_estimado",
         "creditos",
+        "creditos_descontados",
+        "creditos_reembolsados",
         "creditos_requeridos",
         "mision_id",
         "saldo_actual",
@@ -106,6 +108,8 @@ _CLAVES_BOOL = frozenset(
 # Empieza por letra y no admite espacios, `@`, `+` ni `=`: una frase, un correo,
 # un teléfono o una fórmula de hoja de cálculo no pasan por código.
 _CODIGO = re.compile(r"[a-z][a-z0-9_.:-]{0,79}")
+# `redactar_pii` solo ve dígitos seguidos: `tel:305-555-0101` se le escapa.
+_TELEFONO_CON_SEPARADORES = re.compile(r"(?:[0-9][_.:-]*){10}")
 
 TEXTO_NO_RECONOCIDO = "Evento no reconocido"
 
@@ -158,7 +162,12 @@ TEXTOS_EVENTO: Mapping[str, str] = {
 }
 
 _EVENTOS_CREACION = frozenset({"action_created", "email_action_prepared"})
-_EVENTOS_APROBACION = frozenset({"action_approved", "high_confirmation_submitted"})
+# `high_confirmation_submitted` se registra ANTES de validar la confirmación: solo
+# aprueba si después no la rechaza ni la bloquea nada.
+_EVENTO_CONFIRMACION = "high_confirmation_submitted"
+_EVENTOS_CONFIRMACION_ANULADA = frozenset(
+    {"high_confirmation_rejected", "high_send_blocked_policy"}
+)
 _EVENTOS_INICIO = frozenset({"action_started", "high_execution_claimed"})
 _EVENTOS_CIERRE = frozenset(
     {
@@ -323,6 +332,7 @@ def _es_codigo(valor: object) -> bool:
         isinstance(valor, str)
         and _CODIGO.fullmatch(valor) is not None
         and redactar_pii(valor) == valor
+        and _TELEFONO_CON_SEPARADORES.search(valor) is None
     )
 
 
@@ -419,11 +429,15 @@ def construir_exportacion(
     ahora: datetime,
 ) -> dict[str, Any]:
     """Documento exportable, sellado. Vuelve a decidir por su cuenta: si la
-    política bloquea, lanza `PermissionError` con la razón. `ValueError` si hay
-    más de `MAX_EVENTOS` o ids repetidos."""
+    política bloquea, lanza `PermissionError` con la razón. También si se pide una
+    acción que no es del dueño, exista o no: un documento vacío con sus eventos
+    en `excluidos` revelaría que existe. `ValueError` si hay más de `MAX_EVENTOS`
+    o ids repetidos."""
     decision = decidir_exportacion(solicitud, ahora)
     if decision.accion != ACCION_PERMITIR:
         raise PermissionError(decision.razon)
+    if solicitud.accion_id is not None and solicitud.accion_id not in acciones_propias:
+        raise PermissionError("accion_no_encontrada")
     propios, excluidos = seleccionar_eventos(eventos, solicitud, acciones_propias)
     if len(propios) > MAX_EVENTOS:
         raise ValueError("demasiados_eventos")
@@ -542,6 +556,18 @@ def verificar_exportacion(
 # ── Replay ────────────────────────────────────────────────────────────────
 
 
+def _aprobada(previos: Iterable[EventoAuditoria]) -> bool:
+    confirmada = False
+    for evento in previos:
+        if evento.evento == "action_approved":
+            return True
+        if evento.evento == _EVENTO_CONFIRMACION:
+            confirmada = True
+        elif evento.evento in _EVENTOS_CONFIRMACION_ANULADA:
+            confirmada = False
+    return confirmada
+
+
 def _avisos(eventos: tuple[EventoAuditoria, ...]) -> tuple[str, ...]:
     """Huecos del historial que conviene mirar. Informan, no acusan: el registro
     es best-effort y puede faltar un evento sin que faltara el control."""
@@ -551,9 +577,8 @@ def _avisos(eventos: tuple[EventoAuditoria, ...]) -> tuple[str, ...]:
         avisos.append(AVISO_SIN_CREACION)
     inicio = next((i for i, e in enumerate(eventos) if e.evento in _EVENTOS_INICIO), None)
     if inicio is not None:
-        aprobada = any(e.evento in _EVENTOS_APROBACION for e in eventos[:inicio])
         pedia_aprobacion = creacion is not None and creacion.detalle.get("requires_approval")
-        if pedia_aprobacion is True and not aprobada:
+        if pedia_aprobacion is True and not _aprobada(eventos[:inicio]):
             avisos.append(AVISO_SIN_APROBACION)
         if not any(e.evento in _EVENTOS_CIERRE for e in eventos[inicio:]):
             avisos.append(AVISO_SIN_CIERRE)

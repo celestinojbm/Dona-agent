@@ -161,6 +161,12 @@ def test_rango_semiabierto_y_filtro_por_accion():
     assert sum(doc["excluidos"].values()) == 0
 
 
+@pytest.mark.parametrize("eventos", [[], [_ev(1, accion_id=99), _ev(2, accion_id=99)]])
+def test_pedir_una_accion_ajena_no_revela_si_existe(eventos):
+    with pytest.raises(PermissionError, match="^accion_no_encontrada$"):
+        _exportar(eventos, _sol(accion_id=99))
+
+
 def test_orden_por_momento_y_luego_id():
     eventos = [_ev(5, momento=T0), _ev(9, momento=T0 - timedelta(minutes=1)), _ev(3, momento=T0)]
     assert [e["id"] for e in _exportar(eventos)["eventos"]] == [9, 3, 5]
@@ -198,6 +204,13 @@ def test_detalle_solo_lista_blanca():
     assert fila["campos_omitidos"] == 2
 
 
+def test_creditos_cobrados_y_devueltos_salen():
+    # Claves que escriben execution.py (action_completed) y credits.py (credits_released).
+    detalle = {"creditos_descontados": 5, "creditos_reembolsados": 3}
+    fila = _exportar([_ev(1, "credits_released", detalle=detalle)])["eventos"][0]
+    assert (fila["detalle"], fila["campos_omitidos"]) == (detalle, 0)
+
+
 @pytest.mark.parametrize(
     ("clave", "valor"),
     [
@@ -205,6 +218,8 @@ def test_detalle_solo_lista_blanca():
         ("razon", "ana@cafeluna.com"),
         ("motivo", "13055550199"),
         ("motivo", "tel_13055550101"),
+        ("motivo", "tel:305-555-0101"),
+        ("motivo", "tel_1.305.555.0101"),
         ("razon", "=HYPERLINK(1)"),
         ("error", "fallo\n"),
         ("error", "sk-abcdefghijklmnopqrstuvwx"),
@@ -398,6 +413,33 @@ def test_replay_en_orden_con_tiempos_y_sin_avisos():
                 _ev(2, "high_confirmation_submitted"),
                 _ev(3, "high_execution_claimed"),
                 _ev(4, "high_execution_succeeded"),
+            ],
+            (),
+        ),
+        *(
+            (
+                [
+                    _ev(1, detalle={"requires_approval": True}),
+                    _ev(2, "high_confirmation_submitted"),
+                    _ev(3, anulacion),
+                    _ev(4, "action_started"),
+                    _ev(5, "action_completed"),
+                ],
+                ("ejecutada_sin_aprobacion",),
+            )
+            for anulacion in ("high_confirmation_rejected", "high_send_blocked_policy")
+        ),
+        (
+            # Flujo HIGH real: aprobada, confirmación mal escrita y luego bien.
+            [
+                _ev(1, detalle={"requires_approval": True}),
+                _ev(2, "action_approved"),
+                _ev(3, "high_confirmation_submitted"),
+                _ev(4, "high_confirmation_rejected"),
+                _ev(5, "high_confirmation_submitted"),
+                _ev(6, "action_started"),
+                _ev(7, "high_execution_claimed"),
+                _ev(8, "action_completed"),
             ],
             (),
         ),

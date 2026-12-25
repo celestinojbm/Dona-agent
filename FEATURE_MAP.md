@@ -353,7 +353,8 @@ Checks obligatorios en `main` (branch protection): `Suite completa (pytest)`,
 - **Invariantes:** con el flag apagado no se exporta ni se repasa nada (verificar
   un archivo ya entregado sí se puede). Solo el dueño. Un evento se atribuye por
   `accion_id` contra las acciones del dueño, nunca solo por `telefono_short`, que
-  está truncado y puede coincidir entre cuentas. Lo no atribuible se excluye y se
+  está truncado y puede coincidir entre cuentas. Pedir una acción ajena o
+  inexistente da el mismo error (`accion_no_encontrada`). Lo no atribuible se excluye y se
   cuenta. El detalle sale por lista blanca (códigos, enteros acotados y
   booleanos), sin texto libre. Más de 5000 eventos o 366 días es un error, no un
   recorte. Cadena sha256 desde la cabecera: detecta ediciones parciales; una
