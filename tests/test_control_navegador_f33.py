@@ -12,6 +12,7 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -186,6 +187,26 @@ def test_retomar_despues_de_vencer_abre_turno_nuevo():
     ) == p.Permiso(False, "turno_vencido")
 
 
+def test_el_cambio_de_hora_no_revive_ni_alarga_una_toma():
+    # 2026-11-01 en Nueva York: a las 06:00 UTC el reloj vuelve de 2:00 a 1:00.
+    ny = ZoneInfo("America/New_York")
+
+    def local(hora, minuto):
+        return datetime(2026, 11, 1, hora, minuto, tzinfo=UTC).astimezone(ny)
+
+    # Tomada a la 1:00 de verano: a la 1:00 de invierno sigue vencida.
+    c = _tomado(ahora=local(5, 0))
+    assert p.conductor_efectivo(c, local(5, 4)) == p.CONDUCTOR_HUMANO
+    assert p.conductor_efectivo(c, local(6, 1)) == p.CONDUCTOR_NADIE
+
+    # Tomada a la 1:58, justo antes del cambio: son 5 minutos reales, no 65.
+    c = _tomado(ahora=local(5, 58))
+    assert c.vence_en == datetime(2026, 11, 1, 6, 3, tzinfo=UTC)
+    assert p.conductor_efectivo(c, local(6, 2)) == p.CONDUCTOR_HUMANO
+    r = p.renovar_control(c, solicitante=DUENO, turno=1, ahora=local(5, 59))
+    assert r.control.vence_en == datetime(2026, 11, 1, 6, 4, tzinfo=UTC)
+
+
 # ── Pedir ayuda y pausar ─────────────────────────────────────────────────
 
 
@@ -308,6 +329,17 @@ def test_un_paso_o_aprobacion_de_antes_no_vale_despues():
     )
     assert p.aprobacion_vigente(c, turno_aprobacion=0) is False
     assert p.aprobacion_vigente(c, turno_aprobacion=c.turno) is True
+
+
+def test_lo_propuesto_antes_de_releer_no_vale_despues():
+    c = _devuelto(conservar_sesion=True)
+    viejo = c.turno
+    c = p.completar_pendiente(c, turno=viejo, pendiente=p.PENDIENTE_RELEER_PAGINA).control
+    assert p.aprobacion_vigente(c, turno_aprobacion=viejo) is False
+    assert p.puede_dar_paso_agente(c, turno=viejo, solo_lectura=False) == p.Permiso(
+        False, "turno_vencido"
+    )
+    assert p.puede_dar_paso_agente(c, turno=c.turno, solo_lectura=False).permitido
 
 
 def test_aprobacion_no_vale_mientras_maneja_la_persona():

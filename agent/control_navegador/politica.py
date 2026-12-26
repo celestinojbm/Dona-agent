@@ -25,7 +25,8 @@ Reglas:
   defecto queda pendiente `limpiar_sesion` y el agente no da ningún paso hasta
   que el ejecutor confirme la limpieza.
 - Al volver, el agente relee la página antes de actuar (`releer_pagina`): lo
-  que sabía de ella puede ser falso.
+  que sabía de ella puede ser falso. Confirmar la relectura también sube
+  `turno`: un paso o una aprobación propuestos antes de releer no valen después.
 - Devolver el control no sube niveles ni aprueba nada: cada paso sigue pasando
   por F1 y por los límites de la computadora. Un `permitido` de aquí solo dice
   que el navegador es del agente en ese momento.
@@ -43,7 +44,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 _ENV_FLAG = "DONA_CONTROL_NAVEGADOR_ENABLED"
 _VERDADEROS = frozenset({"true", "1", "yes", "on"})
@@ -211,6 +212,9 @@ def tomar_control(control: Control, *, solicitante: str, ahora: datetime) -> Res
         return Resultado(False, "reloj_sin_zona", control)
     if _toma_vigente(control, ahora):
         return Resultado(True, "ya_tenia_el_control", control)
+    # En UTC: con una zona local, el cambio de hora falsea sumas y comparaciones
+    # y una toma vencida podría volver a contar como vigente.
+    ahora = ahora.astimezone(UTC)
     nuevo = replace(
         control,
         conductor=CONDUCTOR_HUMANO,
@@ -234,7 +238,7 @@ def renovar_control(
         return Resultado(False, permiso.razon, control)
     # `max`: una señal que llega tarde no acorta el plazo ya concedido.
     tope = control.desde + DURACION_MAXIMA
-    vence_en = min(max(control.vence_en, ahora + INACTIVIDAD_MAXIMA), tope)
+    vence_en = min(max(control.vence_en, ahora.astimezone(UTC) + INACTIVIDAD_MAXIMA), tope)
     return Resultado(True, "control_renovado", replace(control, vence_en=vence_en))
 
 
@@ -297,7 +301,8 @@ def completar_pendiente(control: Control, *, turno: int, pendiente: str) -> Resu
     """El ejecutor confirma que limpió la sesión o que el agente releyó la página.
 
     La limpieza va primero: releer antes mostraría la sesión de la persona. No
-    depende del flag: solo registra algo que ya ocurrió.
+    depende del flag: solo registra algo que ya ocurrió. Releer abre un turno
+    nuevo: el agente debe seguir con el `turno` del estado devuelto.
     """
     if not control_valido(control):
         return Resultado(False, "control_invalido", control)
@@ -309,7 +314,8 @@ def completar_pendiente(control: Control, *, turno: int, pendiente: str) -> Resu
         return Resultado(False, "no_estaba_pendiente", control)
     if pendiente != PENDIENTE_LIMPIAR_SESION and PENDIENTE_LIMPIAR_SESION in control.pendientes:
         return Resultado(False, "falta_limpiar_sesion", control)
-    nuevo = replace(control, pendientes=control.pendientes - {pendiente})
+    turno_nuevo = control.turno + 1 if pendiente == PENDIENTE_RELEER_PAGINA else control.turno
+    nuevo = replace(control, turno=turno_nuevo, pendientes=control.pendientes - {pendiente})
     return Resultado(True, "pendiente_completado", nuevo)
 
 
