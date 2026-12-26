@@ -342,6 +342,27 @@ Checks obligatorios en `main` (branch protection): `Suite completa (pytest)`,
 - **Tests:** `tests/test_entregables_f27.py`.
 - **Verificar:** `pytest tests/test_entregables_f27.py`.
 
+### 31. Toma de control del navegador (F33) — sin clasificar → 🔴 (propuesto 🟢)
+- **Archivos:** `agent/control_navegador/` (`politica.py`: `pedir_ayuda`,
+  `tomar_control`, `renovar_control`, `pausar`, `devolver_control`,
+  `completar_pendiente`, `puede_dar_paso_agente`, `puede_actuar_humano`,
+  `aprobacion_vigente`, `captura_permitida`, `evento_control`,
+  `describir_control`). Política pura: no mueve el navegador, no persiste, no
+  borra cookies y **no está cableada** a `web_agent/`, `main.py` ni `brain.py`.
+  Flag `DONA_CONTROL_NAVEGADOR_ENABLED` (apagado por defecto).
+- **Invariantes:** un solo conductor a la vez; solo el dueño toma, pausa o
+  devuelve, y pausar funciona también con el flag apagado. Cada cambio de manos
+  sube el turno y anula los pasos y aprobaciones anteriores. La toma vence (5
+  minutos sin actividad, 30 en total) y queda en pausa: nunca vuelve sola al
+  agente. No se captura nada mientras maneja la persona. Al devolver, el agente
+  no hereda sesiones iniciadas salvo `conservar_sesion=True`, y relee la página
+  antes de actuar. Un estado corrupto no autoriza a nadie.
+- **Zona:** propuesta 🟢 verde mientras no esté cableada (sin efecto en
+  runtime); el PR que la cablee (depende de F24) será 🔴/🟡. La fila de
+  `docs/ops/zonificacion-autonomia.md` (archivo ROJO) la aplica Celestino.
+- **Tests:** `tests/test_control_navegador_f33.py`.
+- **Verificar:** `pytest tests/test_control_navegador_f33.py`.
+
 ## Mantener este mapa
 
 - Al añadir un módulo o test nuevo, agrega o actualiza su fila aquí en la misma PR.
