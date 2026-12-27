@@ -236,6 +236,21 @@ _CANCELACIONES = frozenset(
         "dejalo", "olvidalo", "no gracias",
     }
 )
+# Bajas propias de una llamada, que la lista TCPA de texto no recoge. La FCC
+# acepta cualquier forma razonable de pedirlo, así que no se delegan al modelo.
+_BAJAS_HABLADAS = frozenset(
+    {
+        "stop", "stop stop", "stop calling", "stop calling me", "don t call me",
+        "don t call me again", "do not call me", "do not call me again",
+        "no me llames", "no me llames mas", "no me llame", "no me llame mas",
+        "no me llamen", "no me llamen mas", "no me vuelvas a llamar",
+        "no me vuelva a llamar", "no me vuelvan a llamar", "no vuelvas a llamarme",
+        "no vuelvas a llamar", "deja de llamarme", "deje de llamarme", "dejen de llamarme",
+        "deja de llamar", "no mas llamadas", "no quiero mas llamadas",
+        "no quiero recibir llamadas", "no quiero recibir mas llamadas",
+        "no quiero que me llames", "no quiero que me llames mas",
+    }
+)
 _DESPEDIDAS = frozenset(
     {
         "adios", "chao", "hasta luego", "cuelga", "colgar", "termina", "terminar",
@@ -256,6 +271,13 @@ def _normalizar_frase(texto: str) -> str:
     return " ".join(palabras)
 
 
+def _es_baja_hablada(transcripcion: object) -> bool:
+    if not isinstance(transcripcion, str) or len(transcripcion) > LARGO_MAXIMO_TRANSCRIPCION:
+        return False
+    frase = _normalizar_frase(transcripcion)
+    return frase.removeprefix("por favor ").removesuffix(" por favor") in _BAJAS_HABLADAS
+
+
 def decidir_turno(
     *,
     modo: str,
@@ -266,14 +288,15 @@ def decidir_turno(
     """Qué hacer con una frase transcrita.
 
     `es_opt_out` lo calcula el llamador con `proactivity.es_comando_stop_tcpa`,
-    la misma detección que usa el texto. En conversación y llamada va antes que
+    la misma detección que usa el texto; aquí se suman las bajas propias de una
+    llamada («no me llames más»). En conversación y llamada va antes que
     todo, también con el flag apagado. En dictado no: la frase es un borrador, y
     la baja se detecta al enviarlo, como en cualquier mensaje.
 
     `responder` pasa la frase al modelo, pero no le da permiso para nada: cada
     acción que proponga pasa por `decidir_accion`.
     """
-    if es_opt_out and modo != MODO_DICTADO:
+    if modo != MODO_DICTADO and (es_opt_out or _es_baja_hablada(transcripcion)):
         return DecisionVoz(ACCION_BAJA, "opt_out")
     if not modo_voz_habilitado():
         return DecisionVoz(ACCION_BLOQUEAR, "flag_apagado")
@@ -316,7 +339,8 @@ def decidir_accion(
         return DecisionVoz(ACCION_BLOQUEAR, "flag_apagado")
     if not isinstance(herramienta, str) or not herramienta.strip():
         return DecisionVoz(ACCION_BLOQUEAR, "herramienta_invalida")
-    if herramienta.strip().lower().startswith("confirmar"):
+    # En cualquier posición: un prefijo («mcp__x__confirmar_envio») no la esconde.
+    if "confirmar" in herramienta.lower():
         return DecisionVoz(ACCION_CONFIRMAR_EN_APP, "voz_no_autoriza")
     if clase_accion not in CLASES_SEGURAS_AUTO:
         return DecisionVoz(ACCION_CONFIRMAR_EN_APP, "solo_lectura_y_borrador")
@@ -429,14 +453,34 @@ _SOLO_EN_APP = "Te dejo la respuesta en la app."
 _BLOQUE_CODIGO = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 _ENLACE_MARKDOWN = re.compile(r"!?\[([^\[\]\n]{0,300})\]\([^()\s]{0,2000}\)")
 _URL = re.compile(r"\b(?:https?://|www\.)\S+", re.IGNORECASE)
+# Dominio con ruta aunque falte el «https://»: los enlaces de pago llevan tokens.
+_URL_SIN_ESQUEMA = re.compile(r"(?<![\w.@-])(?:[a-z0-9-]{1,63}\.){1,5}[a-z]{2,24}/\S*", re.IGNORECASE)
+# El dato puede ir entre comillas y con espacios. Entre la etiqueta y el dato
+# caben unas palabras: «la contraseña del wifi es …».
+_VALOR = r"""(?:"[^"\n]{1,200}"|«[^»\n]{1,200}»|“[^”\n]{1,200}”|\S+)"""
+_NEXO = r"[^.:=\n]{0,40}?\s{0,3}(?:(?:\b(?:es|is)\b\s{0,3})?[:=]|\b(?:es|is)\b)\s{0,3}(?:(?:el|la)\s)?"
 _CONTRASENA = re.compile(
-    r"\b(contraseña|contrasena|password|clave de acceso|pin|cvv)\b(\s{0,3}(?:[:=]|es)\s{0,3})\S+",
+    rf"\b(contraseña|contrasena|password|clave de acceso|pin|cvv|cvc)\b{_NEXO}{_VALOR}",
     re.IGNORECASE,
 )
-_SSN = re.compile(r"(?<!\d)\d{3}[- ]\d{2}[- ]\d{4}(?!\d)")
-# 13–19 dígitos, con o sin separadores: tarjetas y cuentas. Los teléfonos (hasta
-# 12 dígitos en la práctica) se conservan: oírlos es útil.
-_NUMERO_LARGO = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)")
+# Etiquetas ambiguas («la clave del éxito es…»): solo si el dato lleva un dígito.
+_CLAVE = re.compile(
+    r"\b(clave|token|api key|c[oó]digo de (?:verificaci[oó]n|seguridad|acceso))\b"
+    rf"{_NEXO}(?=\S*\d){_VALOR}",
+    re.IGNORECASE,
+)
+_PIN_SIN_NEXO = re.compile(r"\b(pin|cvv|cvc)\b\s{0,3}\d{3,8}(?!\d)", re.IGNORECASE)
+# Separadores de cifras que escribe un modelo: espacios (también el duro),
+# guiones tipográficos y puntos.
+_SEP = r"(?:[^\S\r\n]{1,3}|[-‐-―−.])"
+_SSN = re.compile(rf"(?<!\d)\d{{3}}{_SEP}\d{{2}}{_SEP}\d{{4}}(?!\d)")
+_SSN_ETIQUETADO = re.compile(r"\b(ssn|itin|seguro social)\b[^\d\n]{0,20}\d{9}(?!\d)", re.IGNORECASE)
+# 13 dígitos o más, con o sin separadores: tarjetas y cuentas. Los teléfonos
+# (hasta 12 dígitos en la práctica) se conservan: oírlos es útil. Los puntos solo
+# cuentan en grupos de cuatro; si no, serían miles («3.400.000»).
+_NUMERO_LARGO = re.compile(
+    r"(?<!\d)(?:\d(?:(?:[^\S\r\n]{1,3}|[-‐-―−])?\d){12,}|\d{4}(?:\.\d{4}){3})(?!\d)"
+)
 # Claves de API y tokens: 20 o más caracteres seguidos con letras y dígitos.
 _TOKEN = re.compile(r"(?<![\w-])[\w-]{20,}(?![\w-])")
 _TABLA = re.compile(r"^[ \t]*\|.*$", re.MULTILINE)
@@ -460,14 +504,20 @@ def preparar_texto_hablado(texto: str | None) -> TextoHablado:
     if not isinstance(texto, str) or not texto.strip():
         return TextoHablado(_SOLO_EN_APP, True)
 
+    # Sin caracteres invisibles, que partirían un número o una clave.
+    texto = "".join(
+        c for c in unicodedata.normalize("NFC", texto) if unicodedata.category(c) != "Cf"
+    )
     limpio = _BLOQUE_CODIGO.sub(" ", texto)
     limpio = _ENLACE_MARKDOWN.sub(r"\1", limpio)
     limpio = _TABLA.sub(" ", limpio)
     limpio = _URL.sub("un enlace", limpio)
+    limpio = _URL_SIN_ESQUEMA.sub("un enlace", limpio)
     # Sin marcadores antes de buscar datos: «**4111** 1111…» también cuenta.
     limpio = _PREFIJO_LINEA.sub("", limpio)
     limpio = _MARCADORES.sub("", limpio)
-    limpio = _CONTRASENA.sub(r"\1\2un dato que no leo en alto", limpio)
+    for etiqueta in (_CONTRASENA, _CLAVE, _PIN_SIN_NEXO, _SSN_ETIQUETADO):
+        limpio = etiqueta.sub(r"\1: un dato que no leo en alto", limpio)
     limpio = _NUMERO_LARGO.sub("un número que no leo en alto", limpio)
     limpio = _SSN.sub("un número que no leo en alto", limpio)
     limpio = _TOKEN.sub(_ocultar_token, limpio)
@@ -478,6 +528,7 @@ def preparar_texto_hablado(texto: str | None) -> TextoHablado:
         or _ENLACE_MARKDOWN.search(texto) is not None
         or _TABLA.search(texto) is not None
         or _URL.search(texto) is not None
+        or _URL_SIN_ESQUEMA.search(texto) is not None
     )
     limpio = " ".join(limpio.split())
     if not re.search(r"\w", limpio):
@@ -495,4 +546,5 @@ def _recortar_en_frase(texto: str, maximo: int) -> str:
     fin = max(trozo.rfind(f"{signo} ") for signo in ".!?")
     if fin > 0:
         return trozo[: fin + 1]
-    return f"{trozo.rsplit(' ', 1)[0].rstrip(' ,;:')}."
+    # Un carácter menos: se añade el punto final.
+    return f"{trozo[:-1].rsplit(' ', 1)[0].rstrip(' ,;:')}."

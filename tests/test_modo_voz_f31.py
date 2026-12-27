@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -203,6 +204,23 @@ def test_la_baja_va_antes_que_todo(monkeypatch, modo, texto):
     assert _turno(texto, modo=modo).accion == "procesar_baja"
 
 
+@pytest.mark.parametrize("modo", ["conversacion", "llamada"])
+@pytest.mark.parametrize(
+    "texto",
+    ["No me llames más.", "Por favor, deja de llamarme", "Don't call me", "«Stop»", "Stop…", "Stop, stop"],
+)
+def test_la_baja_dicha_en_una_llamada_no_depende_del_modelo(monkeypatch, modo, texto):
+    assert not es_comando_stop_tcpa(texto)  # la lista de texto no la recoge
+    assert _turno(texto, modo=modo, pendiente=True).accion == "procesar_baja"
+    monkeypatch.delenv(FLAG)
+    assert _turno(texto, modo=modo).accion == "procesar_baja"
+
+
+@pytest.mark.parametrize("texto", ["No me llames Pepe", "Llámame más tarde", "No quiero llamar a Ana"])
+def test_frases_parecidas_no_son_baja(texto):
+    assert _turno(texto).accion == "responder"
+
+
 @pytest.mark.parametrize("texto", [None, "", "  \n", "...", 7])
 def test_sin_texto_util_se_pide_repetir(texto):
     assert _turno(texto, opt_out=False).accion == "pedir_repetir"
@@ -231,7 +249,9 @@ def test_lectura_y_borrador_se_permiten(clase):
     assert _accion(clase_accion=clase).accion == "permitir"
 
 
-@pytest.mark.parametrize("nombre", ["confirmar_envio_correo", "confirmar_voz", " Confirmar_X"])
+@pytest.mark.parametrize(
+    "nombre", ["confirmar_envio_correo", "confirmar_voz", " Confirmar_X", "mcp__x__confirmar_envio"]
+)
 def test_ninguna_herramienta_confirmar_corre_por_voz(nombre):
     """Aunque alguien la catalogue mal como lectura."""
     assert _accion(herramienta=nombre) == p.DecisionVoz("confirmar_en_app", "voz_no_autoriza")
@@ -389,6 +409,24 @@ def test_quita_formato():
         ("password: hunter2", "hunter2"),
         ("CVV: 123", "123"),
         ("Usa sk-ant-abc123def456ghi789jkl", "abc123"),
+        ("Tu contraseña es: Girasol7", "Girasol7"),
+        ('Contraseña: "Girasol azul 7"', "azul"),
+        ("La contraseña del wifi es Girasol7", "Girasol7"),
+        ("Tu contrasen\u0303a es Girasol7", "Girasol7"),
+        ("El CVV de tu tarjeta es 123", "123"),
+        ("Tu PIN es el 4821", "4821"),
+        ("PIN 4821", "4821"),
+        ("Tu clave es Girasol7", "Girasol7"),
+        ("Código de verificación: 482913", "482913"),
+        ("SSN 123456789", "6789"),
+        ("SSN 123–45–6789", "6789"),
+        ("SSN 123\u00a045\u00a06789", "6789"),
+        ("Tarjeta 4111\u00a01111\u00a01111\u00a01111", "1111"),
+        ("Tarjeta 4111–1111–1111–1111", "1111"),
+        ("Tarjeta 4111.1111.1111.1111", "1111"),
+        ("Tarjeta 4111  1111  1111  1111", "1111"),
+        ("Tarjeta 4111\u200b1111\u200b1111\u200b1111", "1111"),
+        ("Cuenta 1234567890123456789012345", "123"),
     ],
 )
 def test_no_lee_datos_sensibles(escrito, secreto):
@@ -402,6 +440,7 @@ def test_no_lee_datos_sensibles(escrito, secreto):
     ("escrito", "esperado"),
     [
         ("Mira https://usadona.com/f?t=abc ahora", "Mira un enlace ahora"),
+        ("Paga en usadona.com/pago?t=abc ahora", "Paga en un enlace ahora"),
         ("Abre [la factura](https://x.co/1)", "Abre la factura"),
         ("Listo:\n```python\nprint(1)\n```\nPruébalo.", "Listo: Pruébalo."),
         ("Ventas:\n| a | b |\n|---|---|\nFin.", "Ventas: Fin."),
@@ -414,6 +453,26 @@ def test_lo_que_no_se_puede_oir_remite_a_la_app(escrito, esperado):
 @pytest.mark.parametrize("escrito", [None, "", "  ", "```\nx = 1\n```", "---", "| a |"])
 def test_sin_nada_que_decir_remite_a_la_app(escrito):
     assert p.preparar_texto_hablado(escrito) == p.TextoHablado("Te dejo la respuesta en la app.", True)
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "La clave del éxito es la constancia.",
+        "Ventas: 3.400.000.000.000 en total.",
+        "Escribe a ana@usadona.com o entra en usadona.com.",
+        "Llama al 305-555-0199 a las 9 a.m./p.m.",
+    ],
+)
+def test_no_oculta_lo_que_no_es_sensible(texto):
+    assert p.preparar_texto_hablado(texto) == p.TextoHablado(texto, False)
+
+
+@pytest.mark.parametrize("trozo", ["4 ", "[a](", "contraseña ", "clave es ", "a.", "a-", "1", "pin "])
+def test_un_texto_enorme_no_bloquea(trozo):
+    inicio = time.perf_counter()
+    p.preparar_texto_hablado(trozo * 10_000)
+    assert time.perf_counter() - inicio < 2
 
 
 def test_palabra_larga_sin_digitos_no_es_una_clave():
@@ -429,6 +488,12 @@ def test_texto_largo_se_corta_sin_partir_palabras(escrito):
     cuerpo = hablado.texto.removesuffix(" Te dejo la respuesta en la app.")
     assert cuerpo != hablado.texto
     assert cuerpo.endswith(("corta.", "palabra."))
+
+
+def test_texto_largo_sin_espacios_respeta_el_limite():
+    hablado = p.preparar_texto_hablado("a" * 700)
+    assert len(hablado.texto) <= p.LARGO_MAXIMO_HABLADO
+    assert hablado.ver_en_app is True
 
 
 # ── Aislamiento ──────────────────────────────────────────────────────────
