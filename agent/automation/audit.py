@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime
+from enum import Enum
 from itertools import islice
 from typing import Any
 
@@ -163,7 +164,9 @@ def _sanitizar_valor(valor: Any, *, truncar_id: bool, en_lista: bool, nivel: int
         if len(valor) > _MAX_TEXTO:
             return valor[:_MAX_TEXTO] + ("" if en_lista else "...")
         return valor
-    if isinstance(valor, (Mapping, list, tuple, set, frozenset)):
+    # Collection y no una lista cerrada de tipos: deque o dict.values() caerían
+    # en el `default=str` de json.dumps y saldrían con el repr completo.
+    if isinstance(valor, Collection) and not isinstance(valor, (bytes, bytearray, memoryview)):
         if nivel >= _MAX_NIVEL:
             return _MARCA_PROFUNDIDAD
         if isinstance(valor, Mapping):
@@ -175,12 +178,25 @@ def _sanitizar_valor(valor: Any, *, truncar_id: bool, en_lista: bool, nivel: int
     return valor
 
 
+def _clave_str(clave: Any) -> str:
+    """Nombre de la clave tal como debe compararse con _CLAVES_PROHIBIDAS.
+
+    str() de un Enum da 'Campo.TELEFONO' y el de unos bytes "b'telefono'":
+    ninguno coincide con la lista y el valor se persistiría completo.
+    """
+    if isinstance(clave, Enum):
+        clave = clave.value
+    if isinstance(clave, bytes):
+        return clave.decode("utf-8", errors="replace")
+    return str(clave)
+
+
 def _sanitizar_dict(payload: Mapping[Any, Any], *, nivel: int) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in payload.items():
         # Clave siempre str: json.dumps(sort_keys=True) lanza TypeError con
         # claves de tipos mezclados o tuplas, y el evento se perdería.
-        clave = str(k)
+        clave = _clave_str(k)
         kl = clave.lower()
         if kl in _CLAVES_PROHIBIDAS:
             continue
@@ -198,8 +214,9 @@ def sanitizar_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
       si el valor es una lista de IDs.
     - Strings con length > 200 se truncan a 200 chars + sufijo '...' (sin
       sufijo dentro de listas).
-    - dicts, listas, tuplas y sets se recorren a cualquier profundidad (8.1);
-      las tres últimas salen como lista de máximo 20 elementos.
+    - dicts y colecciones (lista, tupla, set, deque, dict.values()...) se
+      recorren a cualquier profundidad (8.1); las colecciones salen como lista
+      de máximo 20 elementos.
     - Más allá de _MAX_NIVEL niveles se sustituye por una marca: nunca se
       persiste sin sanitizar, y una referencia circular no rompe el audit.
     """

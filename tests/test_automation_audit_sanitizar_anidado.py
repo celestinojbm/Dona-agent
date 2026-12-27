@@ -8,7 +8,8 @@
 
 import importlib
 import json
-from collections import UserDict
+from collections import UserDict, deque
+from enum import Enum
 
 import pytest
 
@@ -29,8 +30,13 @@ SENSIBLE = {"telefono": TEL, "token": "tok_secreto", "tipo": "x"}
         {"filas": [[SENSIBLE]]},
         UserDict(SENSIBLE),
         [UserDict(SENSIBLE)],
+        deque([SENSIBLE]),
+        {"a": SENSIBLE}.values(),
     ],
-    ids=["lista2", "lista3", "tupla", "tupla_en_lista", "dict_lista2", "mapping", "mapping_en_lista"],
+    ids=[
+        "lista2", "lista3", "tupla", "tupla_en_lista", "dict_lista2",
+        "mapping", "mapping_en_lista", "deque", "dict_values",
+    ],
 )
 def test_claves_prohibidas_se_descartan_en_cualquier_contenedor(valor):
     # Se serializa igual que registrar_evento: lo que importa es lo persistido.
@@ -38,6 +44,24 @@ def test_claves_prohibidas_se_descartan_en_cualquier_contenedor(valor):
     assert TEL not in texto
     assert "tok_secreto" not in texto
     assert '"tipo": "x"' in texto  # lo no sensible sobrevive
+
+
+class _CampoStr(str, Enum):
+    TELEFONO = "telefono"
+
+
+class _Campo(Enum):
+    TELEFONO = "telefono"
+
+
+@pytest.mark.parametrize("clave", [_CampoStr.TELEFONO, _Campo.TELEFONO, b"telefono"])
+def test_clave_prohibida_se_descarta_aunque_no_sea_str_plano(clave):
+    out = audit.sanitizar_payload({"filas": [{clave: TEL, "tipo": "x"}]})
+    assert out == {"filas": [{"tipo": "x"}]}
+
+
+def test_bytes_no_se_tratan_como_coleccion():
+    assert audit.sanitizar_payload({"a": b"abc"}) == {"a": b"abc"}
 
 
 def test_strings_largos_se_truncan_en_listas_anidadas_tuplas_y_sets():
