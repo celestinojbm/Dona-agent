@@ -342,6 +342,27 @@ Checks obligatorios en `main` (branch protection): `Suite completa (pytest)`,
 - **Tests:** `tests/test_entregables_f27.py`.
 - **Verificar:** `pytest tests/test_entregables_f27.py`.
 
+### 37. Modo voz: dictado, conversación y llamadas (F31) — sin clasificar → 🔴 (propuesto 🟢)
+- **Archivos:** `agent/modo_voz/` (`politica.py`: `decidir_inicio`,
+  `decidir_continuacion`, `decidir_turno`, `decidir_accion`, `decidir_llamada`,
+  `aviso_inicio_llamada`, `preparar_texto_hablado`). Política pura: no abre el
+  micrófono, no transcribe, no llama, no persiste y **no está cableada** a
+  `transcriber.py`, `tts.py`, `main.py` ni `brain.py`. Flag
+  `DONA_MODO_VOZ_ENABLED` (apagado por defecto). No confundir con las notas de
+  voz que ya existen ni con `agent/creativos/voz.py`.
+- **Invariantes:** la voz pide, no autoriza: un «sí» hablado y cualquier
+  `confirmar_*` van a la app. Por voz solo corren lectura y borrador sin coste,
+  y solo si F1 también lo permite. El dictado nunca envía. Solo se llama al
+  número verificado del dueño, con consentimiento propio para llamadas, sin
+  STOP, entre las 8:00 y las 21:00 locales y con aprobación; lo desconocido
+  bloquea. La baja funciona siempre. No se guarda audio. Tarjetas, SSN y claves
+  no se leen en alto.
+- **Zona:** propuesta 🟢 verde mientras no esté cableada; el PR que la cablee
+  será 🔴 (`main.py`, telefonía, TCPA). La fila de
+  `docs/ops/zonificacion-autonomia.md` (archivo ROJO) la aplica Celestino.
+- **Tests:** `tests/test_modo_voz_f31.py`.
+- **Verificar:** `pytest tests/test_modo_voz_f31.py`.
+
 ## Mantener este mapa
 
 - Al añadir un módulo o test nuevo, agrega o actualiza su fila aquí en la misma PR.
