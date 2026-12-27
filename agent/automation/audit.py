@@ -17,7 +17,10 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Collection, Mapping
 from datetime import datetime
+from enum import Enum
+from itertools import islice
 from typing import Any
 
 logger = logging.getLogger("dona")
@@ -138,6 +141,10 @@ _CLAVES_TRUNCAR = {
 }
 
 _TRUNCATE_LEN = 12  # 'cus_xxxxx...' suficiente para correlacionar
+_MAX_TEXTO = 200
+_MAX_ITEMS = 20
+_MAX_NIVEL = 6  # los payloads reales usan 1-2 niveles
+_MARCA_PROFUNDIDAD = "[omitido: demasiado anidado]"
 
 
 def _short_telefono(telefono: str) -> str:
@@ -149,44 +156,73 @@ def _short_telefono(telefono: str) -> str:
     return f"{telefono[:2]}****{telefono[-4:]}"
 
 
+def _sanitizar_valor(valor: Any, *, truncar_id: bool, en_lista: bool, nivel: int) -> Any:
+    """Sanitiza un valor a cualquier profundidad (ver sanitizar_payload)."""
+    if isinstance(valor, str):
+        if truncar_id:
+            return valor[:_TRUNCATE_LEN] + "..." if len(valor) > _TRUNCATE_LEN else valor
+        if len(valor) > _MAX_TEXTO:
+            return valor[:_MAX_TEXTO] + ("" if en_lista else "...")
+        return valor
+    # Collection y no una lista cerrada de tipos: deque o dict.values() caerían
+    # en el `default=str` de json.dumps y saldrían con el repr completo.
+    if isinstance(valor, Collection) and not isinstance(valor, (bytes, bytearray, memoryview)):
+        if nivel >= _MAX_NIVEL:
+            return _MARCA_PROFUNDIDAD
+        if isinstance(valor, Mapping):
+            return _sanitizar_dict(valor, nivel=nivel + 1)
+        return [
+            _sanitizar_valor(item, truncar_id=truncar_id, en_lista=True, nivel=nivel + 1)
+            for item in islice(valor, _MAX_ITEMS)
+        ]
+    return valor
+
+
+def _clave_str(clave: Any) -> str:
+    """Nombre de la clave tal como debe compararse con _CLAVES_PROHIBIDAS.
+
+    str() de un Enum da 'Campo.TELEFONO' y el de unos bytes "b'telefono'":
+    ninguno coincide con la lista y el valor se persistiría completo.
+    """
+    if isinstance(clave, Enum):
+        clave = clave.value
+    if isinstance(clave, bytes):
+        return clave.decode("utf-8", errors="replace")
+    return str(clave)
+
+
+def _sanitizar_dict(payload: Mapping[Any, Any], *, nivel: int) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in payload.items():
+        # Clave siempre str: json.dumps(sort_keys=True) lanza TypeError con
+        # claves de tipos mezclados o tuplas, y el evento se perdería.
+        clave = _clave_str(k)
+        kl = clave.lower()
+        if kl in _CLAVES_PROHIBIDAS:
+            continue
+        out[clave] = _sanitizar_valor(
+            v, truncar_id=kl in _CLAVES_TRUNCAR, en_lista=False, nivel=nivel
+        )
+    return out
+
+
 def sanitizar_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
     """Filtra el payload removiendo claves prohibidas y truncando IDs.
 
     - Claves en _CLAVES_PROHIBIDAS se descartan completamente.
-    - Claves en _CLAVES_TRUNCAR se mantienen pero su valor se trunca.
-    - Strings con length > 200 se truncan a 200 chars + sufijo '...'.
-    - dicts anidados se procesan recursivamente.
+    - Claves en _CLAVES_TRUNCAR se mantienen pero su valor se trunca, también
+      si el valor es una lista de IDs.
+    - Strings con length > 200 se truncan a 200 chars + sufijo '...' (sin
+      sufijo dentro de listas).
+    - dicts y colecciones (lista, tupla, set, deque, dict.values()...) se
+      recorren a cualquier profundidad (8.1); las colecciones salen como lista
+      de máximo 20 elementos.
+    - Más allá de _MAX_NIVEL niveles se sustituye por una marca: nunca se
+      persiste sin sanitizar, y una referencia circular no rompe el audit.
     """
     if not payload:
         return {}
-    out: dict[str, Any] = {}
-    for k, v in payload.items():
-        kl = str(k).lower()
-        if kl in _CLAVES_PROHIBIDAS:
-            continue
-        if isinstance(v, dict):
-            out[k] = sanitizar_payload(v)
-        elif isinstance(v, list):
-            # Listas pequeñas se mantienen; cada elemento dict se sanitiza
-            new_list: list[Any] = []
-            for item in v[:20]:  # cap de 20 items
-                if isinstance(item, dict):
-                    new_list.append(sanitizar_payload(item))
-                elif isinstance(item, str):
-                    new_list.append(item[:200])
-                else:
-                    new_list.append(item)
-            out[k] = new_list
-        elif isinstance(v, str):
-            if kl in _CLAVES_TRUNCAR:
-                out[k] = v[:_TRUNCATE_LEN] + "..." if len(v) > _TRUNCATE_LEN else v
-            elif len(v) > 200:
-                out[k] = v[:200] + "..."
-            else:
-                out[k] = v
-        else:
-            out[k] = v
-    return out
+    return _sanitizar_dict(payload, nivel=0)
 
 
 async def registrar_evento(
