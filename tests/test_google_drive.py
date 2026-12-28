@@ -2,7 +2,8 @@
 
 """
 Tests con httpx mockeado para agent.google_drive.
-Cubre: subir_archivo (multipart), compartir_con_link (2-step), listar_sheets.
+Cubre: subir_archivo (multipart), compartir_con_link (solo con confirmación
+del usuario, roadmap 7.6), listar_sheets.
 Mockea _token() para no depender de OAuth real.
 """
 
@@ -130,9 +131,41 @@ class TestSubirArchivo:
 
 
 class TestCompartirConLink:
+    """Publicar un archivo exige `confirmado_por_usuario=True` (roadmap 7.6)."""
+
+    @pytest.mark.asyncio
+    async def test_sin_confirmacion_no_llama_a_drive(self, monkeypatch):
+        """Por defecto no publica: ni pide el token ni abre conexión."""
+        token = AsyncMock(return_value="fake-token-abc")
+        monkeypatch.setattr(google_drive, "_token", token)
+        with patch("agent.google_drive.httpx.AsyncClient") as cliente:
+            link = await google_drive.compartir_con_link("5551234567", "FID")
+        assert link is None
+        token.assert_not_awaited()
+        cliente.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("valor", [False, None, 0, 1, "true", "si", "ENVIAR", {"ok": True}])
+    async def test_solo_true_literal_cuenta_como_confirmacion(self, mock_token, valor):
+        """Un valor "verdadero" que no es `True` no abre el archivo."""
+        with patch("agent.google_drive.httpx.AsyncClient") as cliente:
+            link = await google_drive.compartir_con_link(
+                "5551234567", "FID", confirmado_por_usuario=valor
+            )
+        assert link is None
+        cliente.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_la_confirmacion_no_se_acepta_posicional(self, mock_token):
+        """Un tercer argumento suelto no puede publicar por accidente."""
+        with pytest.raises(TypeError):
+            await google_drive.compartir_con_link("5551234567", "FID", True)
+
     @pytest.mark.asyncio
     async def test_sin_token_retorna_none(self, mock_token_none):
-        assert await google_drive.compartir_con_link("5551234567", "fileid") is None
+        assert await google_drive.compartir_con_link(
+            "5551234567", "fileid", confirmado_por_usuario=True
+        ) is None
 
     @pytest.mark.asyncio
     async def test_flujo_exitoso(self, mock_token):
@@ -142,7 +175,9 @@ class TestCompartirConLink:
             get_responses=[_mock_response(200, {"webViewLink": "https://drive.google.com/file/d/FID/view"})],
         )
         with patch("agent.google_drive.httpx.AsyncClient", return_value=ctx):
-            link = await google_drive.compartir_con_link("5551234567", "FID")
+            link = await google_drive.compartir_con_link(
+                "5551234567", "FID", confirmado_por_usuario=True
+            )
         assert link == "https://drive.google.com/file/d/FID/view"
         # Verifica que el POST creó permiso tipo "anyone"
         args, kwargs = client.post.call_args
@@ -152,7 +187,9 @@ class TestCompartirConLink:
     async def test_permiso_falla_retorna_none(self, mock_token):
         ctx, _ = _fake_client_context([_mock_response(500, text="err")])
         with patch("agent.google_drive.httpx.AsyncClient", return_value=ctx):
-            link = await google_drive.compartir_con_link("5551234567", "FID")
+            link = await google_drive.compartir_con_link(
+                "5551234567", "FID", confirmado_por_usuario=True
+            )
         assert link is None
 
 

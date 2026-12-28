@@ -151,8 +151,12 @@ Checks obligatorios en `main` (branch protection): `Suite completa (pytest)`,
 - **Tests:** `tests/test_gmail_query.py`, `tests/test_gmail_adjuntos.py`,
   `tests/test_google_drive.py`, `tests/test_google_contacts.py`,
   `tests/test_google_tasks.py`, `tests/test_google_sheets.py`,
-  `tests/test_email_*.py`, `tests/test_ccpa_borrado_gcal_exacto.py`.
-- **Verificar:** `pytest -k "gmail or google or email"`.
+  `tests/test_email_*.py`, `tests/test_ccpa_borrado_gcal_exacto.py`,
+  `tests/test_export_drive_privado.py`.
+- **Invariante (roadmap 7.6):** lo que Dona sube a Drive queda privado.
+  `compartir_con_link` solo publica con `confirmado_por_usuario=True`, y ese
+  valor solo lo puede pasar una función `confirmar_*`.
+- **Verificar:** `pytest -k "gmail or google or email or export_drive"`.
 
 ### 13. Voz, visión, emoción y ubicación — sin clasificar → 🔴
 - **Archivos:** `agent/transcriber.py`, `agent/tts.py`, `agent/vision.py`,
