@@ -1,8 +1,12 @@
 # agent/google_drive.py — Subir archivos al Google Drive del usuario
 
 """
-Permite a Dona crear/subir archivos (PDFs, CSVs, imágenes) al Drive del usuario
-y devolver un link compartible. Reutiliza el token OAuth de Google Calendar.
+Permite a Dona crear/subir archivos (PDFs, CSVs, imágenes) al Drive del usuario.
+Reutiliza el token OAuth de Google Calendar.
+
+Lo que se sube queda privado: solo lo abre el dueño de la cuenta. Hacerlo
+público ("cualquiera con el enlace") exige la confirmación explícita del
+usuario; ver `compartir_con_link` (roadmap 7.6 · hallazgo A10).
 
 Requiere scope: https://www.googleapis.com/auth/drive.file
 (solo da acceso a archivos creados por Dona, no al resto del Drive del usuario).
@@ -97,13 +101,27 @@ async def subir_archivo(
         return None
 
 
-async def compartir_con_link(telefono: str, file_id: str) -> str | None:
+async def compartir_con_link(
+    telefono: str, file_id: str, *, confirmado_por_usuario: bool = False
+) -> str | None:
     """
-    Da permiso de lectura a "cualquiera con el link" y devuelve el webViewLink.
+    Da permiso de lectura a "cualquiera con el enlace" y devuelve el webViewLink.
 
-    Úsalo cuando el usuario quiere enviar por WhatsApp un link a un PDF/doc
-    que Dona acaba de generar y subir al Drive.
+    Fail-closed (roadmap 7.6 · A10): publicar un archivo expone datos del
+    usuario a quien tenga el enlace, sin vencimiento. Por eso solo se ejecuta
+    con `confirmado_por_usuario=True`, y ese valor solo lo puede pasar un
+    `confirmar_*` que ya validó la confirmación humana (CLAUDE.md §3.1);
+    `tests/test_export_drive_privado.py` lo comprueba en todo `agent/`.
+
+    Sin confirmación no se llama a Drive y se devuelve None: el archivo sigue
+    privado y el llamador usa el `webViewLink` de `subir_archivo`, que solo
+    abre el dueño.
     """
+    # `is not True` y no `not ...`: un "false", un 1 o un dict no cuentan
+    # como confirmación.
+    if confirmado_por_usuario is not True:
+        logger.info("[DRIVE] Enlace público omitido: falta la confirmación del usuario")
+        return None
     tok = await _token(telefono)
     if not tok:
         return None
