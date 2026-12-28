@@ -207,6 +207,32 @@ def test_el_cambio_de_hora_no_revive_ni_alarga_una_toma():
     assert r.control.vence_en == datetime(2026, 11, 1, 6, 4, tzinfo=UTC)
 
 
+def test_el_cambio_de_hora_no_afecta_a_un_estado_guardado_en_hora_local():
+    # Una base de datos puede devolver las fechas en la zona de su sesión.
+    ny = ZoneInfo("America/New_York")
+
+    def local(hora, minuto):
+        return datetime(2026, 11, 1, hora, minuto, tzinfo=UTC).astimezone(ny)
+
+    def releido(c):
+        return replace(c, desde=c.desde.astimezone(ny), vence_en=c.vence_en.astimezone(ny))
+
+    # Tomada a la 1:00 de verano: a la 1:01 de invierno sigue vencida.
+    c = releido(_tomado(ahora=local(5, 0)))
+    assert p.conductor_efectivo(c, local(5, 4)) == p.CONDUCTOR_HUMANO
+    assert p.conductor_efectivo(c, local(6, 1)) == p.CONDUCTOR_NADIE
+
+    # Cruza el cambio de hora: válida, renovable y con la duración real.
+    c = releido(_tomado(ahora=local(5, 58)))
+    assert p.control_valido(c) is True
+    r = p.renovar_control(c, solicitante=DUENO, turno=1, ahora=local(6, 1))
+    assert r.ok and r.control.vence_en == datetime(2026, 11, 1, 6, 6, tzinfo=UTC)
+    evento = p.evento_control(
+        antes=c, resultado=p.pausar(c, solicitante=DUENO), momento=local(6, 1)
+    )
+    assert evento["segundos_control_humano"] == 180
+
+
 # ── Pedir ayuda y pausar ─────────────────────────────────────────────────
 
 

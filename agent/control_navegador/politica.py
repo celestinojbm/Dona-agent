@@ -122,6 +122,12 @@ def _con_zona(momento) -> bool:
     return isinstance(momento, datetime) and momento.utcoffset() is not None
 
 
+def _utc(momento: datetime) -> datetime:
+    """Con dos fechas en la misma zona local, Python compara y suma la hora del
+    reloj e ignora el cambio de hora: una toma vencida podría volver a contar."""
+    return momento.astimezone(UTC)
+
+
 def control_valido(control) -> bool:
     """Fail-closed: un estado guardado que no cuadra no autoriza a nadie."""
     if not isinstance(control, Control):
@@ -139,12 +145,13 @@ def control_valido(control) -> bool:
     ):
         return False
     if control.conductor == CONDUCTOR_HUMANO:
-        return (
+        if not (
             control.tocado_por_humano
             and _con_zona(control.desde)
             and _con_zona(control.vence_en)
-            and control.desde < control.vence_en <= control.desde + DURACION_MAXIMA
-        )
+        ):
+            return False
+        return timedelta(0) < _utc(control.vence_en) - _utc(control.desde) <= DURACION_MAXIMA
     if control.desde is not None or control.vence_en is not None:
         return False
     # El agente nunca maneja con una toma humana sin cerrar.
@@ -156,7 +163,7 @@ def _toma_vigente(control: Control, ahora) -> bool:
     return (
         control.conductor == CONDUCTOR_HUMANO
         and _con_zona(ahora)
-        and control.desde <= ahora < control.vence_en
+        and _utc(control.desde) <= _utc(ahora) < _utc(control.vence_en)
     )
 
 
@@ -212,9 +219,7 @@ def tomar_control(control: Control, *, solicitante: str, ahora: datetime) -> Res
         return Resultado(False, "reloj_sin_zona", control)
     if _toma_vigente(control, ahora):
         return Resultado(True, "ya_tenia_el_control", control)
-    # En UTC: con una zona local, el cambio de hora falsea sumas y comparaciones
-    # y una toma vencida podría volver a contar como vigente.
-    ahora = ahora.astimezone(UTC)
+    ahora = _utc(ahora)
     nuevo = replace(
         control,
         conductor=CONDUCTOR_HUMANO,
@@ -237,8 +242,8 @@ def renovar_control(
     if not permiso.permitido:
         return Resultado(False, permiso.razon, control)
     # `max`: una señal que llega tarde no acorta el plazo ya concedido.
-    tope = control.desde + DURACION_MAXIMA
-    vence_en = min(max(control.vence_en, ahora.astimezone(UTC) + INACTIVIDAD_MAXIMA), tope)
+    tope = _utc(control.desde) + DURACION_MAXIMA
+    vence_en = min(max(_utc(control.vence_en), _utc(ahora) + INACTIVIDAD_MAXIMA), tope)
     return Resultado(True, "control_renovado", replace(control, vence_en=vence_en))
 
 
@@ -397,10 +402,11 @@ def evento_control(*, antes: Control, resultado: Resultado, momento: datetime) -
         and control_valido(despues)
         and despues.turno != antes.turno
         and _con_zona(momento)
-        and momento >= antes.desde
+        and _utc(momento) >= _utc(antes.desde)
     ):
         # Si la toma ya había vencido, cuenta hasta el vencimiento.
-        segundos = int((min(momento, antes.vence_en) - antes.desde).total_seconds())
+        fin = min(_utc(momento), _utc(antes.vence_en))
+        segundos = int((fin - _utc(antes.desde)).total_seconds())
     valido = control_valido(despues)
     return {
         "momento": momento.isoformat() if _con_zona(momento) else None,
